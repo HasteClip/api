@@ -8,7 +8,9 @@
 # sandbox). For the live account, add --live to STRIPE (STRIPE="stripe --live").
 #
 # The prices are what `src/billing.rs` says each plan costs; change both
-# together. Tax: Managed Payments needs an eligible tax code on each product
+# together. They include VAT and sales tax: what's shown is what's paid.
+# (Checkout also offers the buyer's own currency, with Stripe's conversion
+# fee: Managed Payments doesn't let that be turned off.) Tax: Managed Payments needs an eligible tax code on each product
 # (TAX_CODE, SaaS for personal use by default).
 set -eu
 STRIPE=${STRIPE:-stripe}
@@ -39,7 +41,7 @@ price() { # product key interval cents
         return
     fi
     $STRIPE post /v1/prices -d "product=$1" -d "currency=usd" -d "unit_amount=$4" -d "recurring[interval]=$3" \
-        -d "lookup_key=$2_$3" -d "nickname=$2 $3ly" >/dev/null
+        -d "lookup_key=$2_$3" -d "nickname=$2 $3ly" -d "tax_behavior=inclusive" >/dev/null
     echo "  $2_$3: made"
 }
 

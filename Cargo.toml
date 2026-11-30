@@ -8,6 +8,7 @@ repository = "https://github.com/hasteclip/api"
 publish = false
 
 [dependencies]
+aes-gcm = "0.10"
 askama = "0.16.1"
 axum = { version = "0.8.9", features = ["macros", "form"] }
 base64 = "0.22"

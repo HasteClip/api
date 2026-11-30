@@ -16,6 +16,7 @@ mod auth;
 mod billing;
 mod cleanup;
 mod config;
+mod crypt;
 mod db;
 mod email;
 mod hourly;
