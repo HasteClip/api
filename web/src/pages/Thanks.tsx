@@ -19,7 +19,7 @@ export function Thanks() {
     <Notice
       title="Thanks for supporting HasteClip"
       text={`${name} is ready. HasteClip switches over by itself on every computer you’re signed in on: you can close this tab. Stripe emails your receipt.`}
-      button={{ label: 'Your account', href: '/' }}
+      button={{ label: 'Your account', href: '/account' }}
     />
   )
 }

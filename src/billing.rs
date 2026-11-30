@@ -164,7 +164,7 @@ pub async fn portal(app: &App, account: &Account) -> Result<String, BillingError
     let Some(customer) = &account.stripe_customer_id else {
         return Err(BillingError("You don't have a plan to manage yet.".into()));
     };
-    let form = [field("customer", customer), field("return_url", format!("{}/", app.config.app_url))];
+    let form = [field("customer", customer), field("return_url", format!("{}/account", app.config.app_url))];
     let session = call(app, reqwest::Method::POST, "billing_portal/sessions", &form).await?;
     session["url"].as_str().map(str::to_owned).ok_or_else(|| BillingError::broken("portal", "no url"))
 }

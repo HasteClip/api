@@ -21,6 +21,11 @@
 //!
 //! Recently deleted keeps clips 30 days. When a plan ends, its clips stay 90
 //! days, to download or keep with a new plan; nothing new uploads meanwhile.
+//!
+//! The web app (`web.rs`) does the same for its signed-in browser, through
+//! the functions here that take the account (`storage_of`, `list_of`,
+//! `picture`, `rename_meta`, `remove`, `bring_back`, `share`), and plays and
+//! downloads clips for their owner (`stream`, `download_file`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -59,7 +64,7 @@ fn not_found() -> ApiError {
 }
 
 /// The account's clip `id`; anyone else's is as good as not there.
-async fn own(app: &App, account: &Account, id: &str) -> Result<CloudClip, ApiError> {
+pub async fn own(app: &App, account: &Account, id: &str) -> Result<CloudClip, ApiError> {
     db::get(&app.db, id).await?.filter(|c| c.account_id == account.id).ok_or_else(not_found)
 }
 
@@ -101,9 +106,13 @@ pub struct Storage {
 }
 
 pub async fn storage(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Storage>, ApiError> {
-    master(&app)?;
-    let r = room(&app, &signed.account).await?;
-    Ok(Json(Storage { used: r.used, quota: r.quota, writable: r.writable, kept_until: rfc3339(r.kept_until) }))
+    storage_of(&app, &signed.account).await.map(Json)
+}
+
+pub async fn storage_of(app: &App, account: &Account) -> Result<Storage, ApiError> {
+    master(app)?;
+    let r = room(app, account).await?;
+    Ok(Storage { used: r.used, quota: r.quota, writable: r.writable, kept_until: rfc3339(r.kept_until) })
 }
 
 /// A clip's details, as the app sends them (JSON of its own) and as they're
@@ -138,7 +147,12 @@ pub struct Listed {
     height: i32,
     /// Bytes it counts against the storage.
     size: i64,
+    /// It has an edit folder (the recording it was cut from).
     has_original: bool,
+    /// It has a smaller copy for watching: the clip itself is then its
+    /// "Original quality".
+    has_web: bool,
+    has_thumb: bool,
     /// In Recently deleted since then.
     deleted_at: Option<String>,
     /// Its share link, if it has one.
@@ -146,29 +160,18 @@ pub struct Listed {
 }
 
 pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Vec<Listed>>, ApiError> {
-    let master = *master(&app)?;
-    let clips = db::of_account(&app.db, signed.account.id).await?;
+    list_of(&app, &signed.account).await.map(Json)
+}
+
+/// The account's clips, the newest first, Recently deleted too.
+pub async fn list_of(app: &App, account: &Account) -> Result<Vec<Listed>, ApiError> {
+    master(app)?;
+    let clips = db::of_account(&app.db, account.id).await?;
     let mut out = Vec::with_capacity(clips.len());
-    for c in clips {
-        let meta = crypt::unwrap(&master, &c.wrapped_key).map(|k| open_meta(&k, &c)).unwrap_or_default();
-        let n = names(&meta);
-        let link = db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id));
-        out.push(Listed {
-            state: c.state.clone(),
-            title: n.title,
-            game: n.game,
-            recorded_at: rfc3339(Some(c.recorded_at)),
-            duration_ms: c.duration_ms,
-            width: c.width,
-            height: c.height,
-            size: c.counted(),
-            has_original: c.assets_key.is_some(),
-            deleted_at: rfc3339(c.deleted_at),
-            link,
-            id: c.id,
-        });
+    for c in &clips {
+        out.push(listed(app, c).await?);
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -406,8 +409,10 @@ pub async fn complete(
     Ok(Json(listed(&app, &clip).await?))
 }
 
+/// A clip as the lists say it. One whose key doesn't unwrap (it shouldn't
+/// happen) is listed without its name, not left out.
 async fn listed(app: &App, c: &CloudClip) -> Result<Listed, ApiError> {
-    let meta = open_meta(&key_of(app, c)?, c);
+    let meta = key_of(app, c).map(|k| open_meta(&k, c)).unwrap_or_default();
     let n = names(&meta);
     Ok(Listed {
         id: c.id.clone(),
@@ -420,6 +425,8 @@ async fn listed(app: &App, c: &CloudClip) -> Result<Listed, ApiError> {
         height: c.height,
         size: c.counted(),
         has_original: c.assets_key.is_some(),
+        has_web: c.web_key.is_some(),
+        has_thumb: c.thumb_key.is_some(),
         deleted_at: rfc3339(c.deleted_at),
         link: db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id)),
     })
@@ -461,9 +468,20 @@ pub async fn download(
 
 /// A clip's picture, decrypted, for its owner.
 pub async fn thumb(State(app): State<Arc<App>>, signed: Signed, Path(id): Path<String>) -> Result<Response, ApiError> {
-    let clip = own(&app, &signed.account, &id).await?;
-    let picture = decrypted_thumb(&app, &clip).await?.ok_or_else(not_found)?;
-    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], picture)
+    picture(&app, &signed.account, &id).await
+}
+
+pub async fn picture(app: &App, account: &Account, id: &str) -> Result<Response, ApiError> {
+    let clip = own(app, account, id).await?;
+    let picture = decrypted_thumb(app, &clip).await?.ok_or_else(not_found)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+            (header::HeaderName::from_static("cdn-cache-control"), "no-store"),
+        ],
+        picture,
+    )
         .into_response())
 }
 
@@ -491,18 +509,28 @@ pub async fn rename(
     Json(r): Json<Rename>,
 ) -> Result<StatusCode, ApiError> {
     let clip = own(&app, &signed.account, &id).await?;
-    let meta = serde_json::to_vec(&r.meta).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Bad details."))?;
-    if meta.len() > MAX_META {
+    rename_meta(&app, &clip, &r.meta).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// New details for a clip; its link's page says the new name too.
+pub async fn rename_meta(app: &App, clip: &CloudClip, meta: &serde_json::Value) -> Result<(), ApiError> {
+    let sealed = serde_json::to_vec(meta).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Bad details."))?;
+    if sealed.len() > MAX_META {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "The clip's details are too long."));
     }
-    db::set_meta(&app.db, &clip.id, &crypt::seal(&key_of(&app, &clip)?, &meta)).await?;
-    // Its link's page says the new name too.
+    db::set_meta(&app.db, &clip.id, &crypt::seal(&key_of(app, clip)?, &sealed)).await?;
     if let Some(link) = db::link_of(&app.db, &clip.id).await? {
-        let n = names(&r.meta);
+        let n = names(meta);
         crate::db::set_names(&app.db, &link, if n.title.is_empty() { "Clip" } else { &n.title }, n.game.as_deref())
             .await?;
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
+}
+
+/// A clip's details as they're kept (for the web app to change its name in).
+pub fn meta_of(app: &App, clip: &CloudClip) -> Result<serde_json::Value, ApiError> {
+    Ok(open_meta(&key_of(app, clip)?, clip))
 }
 
 #[derive(Deserialize)]
@@ -516,13 +544,20 @@ pub async fn delete(
     Path(id): Path<String>,
     Query(q): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let clip = own(&app, &signed.account, &id).await?;
-    if q.now.is_some() || !clip.is_ready() {
-        purge(&app, &clip).await.map_err(|e| ApiError::internal("delete", e))?;
+    remove(&app, &signed.account, &id, q.now.is_some()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Into Recently deleted, or (`now`, or one that never finished uploading)
+/// gone for good.
+pub async fn remove(app: &App, account: &Account, id: &str, now: bool) -> Result<(), ApiError> {
+    let clip = own(app, account, id).await?;
+    if now || !clip.is_ready() {
+        purge(app, &clip).await.map_err(|e| ApiError::internal("delete", e))?;
     } else {
         db::set_deleted(&app.db, &clip.id, true).await?;
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 pub async fn restore(
@@ -530,15 +565,21 @@ pub async fn restore(
     signed: Signed,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let clip = own(&app, &signed.account, &id).await?;
+    bring_back(&app, &signed.account, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Out of Recently deleted, if there's room for it.
+pub async fn bring_back(app: &App, account: &Account, id: &str) -> Result<(), ApiError> {
+    let clip = own(app, account, id).await?;
     if clip.deleted_at.is_some() {
-        let r = room(&app, &signed.account).await?;
+        let r = room(app, account).await?;
         if r.used + clip.counted() > r.quota && r.writable {
             return Err(ApiError::new(StatusCode::CONFLICT, "There isn't room for it in your cloud storage."));
         }
         db::set_deleted(&app.db, &clip.id, false).await?;
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -553,16 +594,22 @@ pub async fn link(
     signed: Signed,
     Path(id): Path<String>,
 ) -> Result<Json<Linked>, ApiError> {
-    let clip = own(&app, &signed.account, &id).await?;
+    let uploader =
+        signed.session.uploader_id.ok_or_else(|| ApiError::internal("link", "a session without an uploader"))?;
+    share(&app, &signed.account, uploader, &id).await.map(Json)
+}
+
+/// The clip's share link, made if it has none, shared as `uploader` (one of
+/// the account's).
+pub async fn share(app: &App, account: &Account, uploader: i64, id: &str) -> Result<Linked, ApiError> {
+    let clip = own(app, account, id).await?;
     if !clip.is_ready() || clip.deleted_at.is_some() {
         return Err(ApiError::new(StatusCode::CONFLICT, "It isn't in your cloud storage now."));
     }
     if let Some(existing) = db::link_of(&app.db, &clip.id).await? {
-        return Ok(Json(Linked { url: app.link(&existing), id: existing }));
+        return Ok(Linked { url: app.link(&existing), id: existing });
     }
-    let uploader =
-        signed.session.uploader_id.ok_or_else(|| ApiError::internal("link", "a session without an uploader"))?;
-    let n = names(&open_meta(&key_of(&app, &clip)?, &clip));
+    let n = names(&open_meta(&key_of(app, &clip)?, &clip));
     let link_id = ids::clip_id();
     db::add_link(
         &app.db,
@@ -581,7 +628,7 @@ pub async fn link(
         },
     )
     .await?;
-    Ok(Json(Linked { url: app.link(&link_id), id: link_id }))
+    Ok(Linked { url: app.link(&link_id), id: link_id })
 }
 
 /// Delete a cloud clip for good: its files (and uploads), its key with it
@@ -603,6 +650,62 @@ pub async fn purge(app: &App, clip: &CloudClip) -> Result<(), String> {
     }
     db::remove(&app.db, &clip.id).await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// A clip for its owner to watch: the web copy, or the clip itself
+/// (`original`), decrypted. Recently deleted ones too: they're still theirs.
+pub async fn stream(
+    app: &App,
+    account: &Account,
+    id: &str,
+    original: bool,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let clip = own(app, account, id).await?;
+    if !clip.is_ready() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "It's still uploading."));
+    }
+    Ok(play(app, &clip, original, headers).await)
+}
+
+/// The clip itself to save, decrypted on the way out, under its own file
+/// name (from its details).
+pub async fn download_file(app: &App, account: &Account, id: &str, headers: &HeaderMap) -> Result<Response, ApiError> {
+    let clip = own(app, account, id).await?;
+    if !clip.is_ready() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "It's still uploading."));
+    }
+    let mut res = play(app, &clip, true, headers).await;
+    let name = file_name(&meta_of(app, &clip).unwrap_or_default());
+    if let Ok(v) = HeaderValue::from_str(&attachment(&name)) {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(res)
+}
+
+/// The name a clip is saved as: its own file's (as the app kept it), else
+/// its title, as an `.mp4`.
+fn file_name(meta: &serde_json::Value) -> String {
+    let file = meta["file"].as_str().map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f).to_owned());
+    let base = file.filter(|f| !f.trim().is_empty()).unwrap_or_else(|| {
+        let title = names(meta).title;
+        if title.trim().is_empty() { "Clip.mp4".to_owned() } else { format!("{}.mp4", title.trim()) }
+    });
+    base.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '"')).collect()
+}
+
+/// `Content-Disposition` for saving as `name`: plain letters for old
+/// browsers, the name itself (RFC 6266) for the rest.
+fn attachment(name: &str) -> String {
+    let plain: String = name.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '_' }).collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}")
 }
 
 // Playing a cloud clip's share link: decrypted on the way out.
@@ -747,5 +850,18 @@ mod tests {
             assert_eq!(byte_range(bad, 1000), None, "{bad}");
         }
         assert_eq!(byte_range("bytes=0-", 0), None);
+    }
+
+    #[test]
+    fn a_download_is_named_after_its_file() {
+        let meta = serde_json::json!({ "title": "Ace", "file": "Counter-Strike 2/clip_2026 - Ace on Mirage.mp4" });
+        assert_eq!(file_name(&meta), "clip_2026 - Ace on Mirage.mp4");
+        assert_eq!(file_name(&serde_json::json!({ "title": "Ace on Mirage" })), "Ace on Mirage.mp4");
+        assert_eq!(file_name(&serde_json::Value::Null), "Clip.mp4");
+        assert_eq!(file_name(&serde_json::json!({ "file": "a\"b.mp4" })), "ab.mp4");
+        assert_eq!(
+            attachment("Ace på Mirage.mp4"),
+            "attachment; filename=\"Ace p_ Mirage.mp4\"; filename*=UTF-8''Ace%20p%C3%A5%20Mirage.mp4"
+        );
     }
 }

@@ -257,6 +257,15 @@ pub async fn add_account_uploader(db: &PgPool, account_id: i64, unusable: &[u8])
         .await
 }
 
+/// One of the account's uploaders (the newest), if it has any: what the
+/// web app shares a cloud clip as.
+pub async fn uploader_of_account(db: &PgPool, account_id: i64) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar("select id from uploaders where account_id = $1 and banned_at is null order by id desc limit 1")
+        .bind(account_id)
+        .fetch_optional(db)
+        .await
+}
+
 /// The account an uploader belongs to, if it signed in.
 pub async fn uploader_account(db: &PgPool, uploader_id: i64) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar::<_, Option<i64>>("select account_id from uploaders where id = $1")

@@ -1,7 +1,23 @@
 // The frame every page has (the bar, the footer), and pieces pages share.
 
 import { useEffect, type ReactNode } from 'react'
-import { Link } from './router'
+import { Link, useLocation } from './router'
+
+/** The signed-in places: the clips, and the account. */
+export function Nav() {
+  const { path } = useLocation()
+  const clips = path === '/' || path.startsWith('/clips/') || path === '/deleted'
+  return (
+    <nav className="nav" aria-label="HasteClip">
+      <Link href="/" aria-current={clips ? 'page' : undefined}>
+        Clips
+      </Link>
+      <Link href="/account" aria-current={path === '/account' ? 'page' : undefined}>
+        Account
+      </Link>
+    </nav>
+  )
+}
 
 export function Page({ title, bar, children }: { title: string; bar?: ReactNode; children: ReactNode }) {
   useEffect(() => {

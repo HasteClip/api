@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { getAccount, getConfig, go, post, type Account, type Config } from '../api'
 import { dollars, perMonth, storage } from '../format'
 import { Link, navigate, query, useLocation } from '../router'
-import { ErrorText, Loading, Page } from '../ui'
+import { ErrorText, Loading, Nav, Page } from '../ui'
 
 const LINES = ['Links that never stop working', 'Links in original quality', 'Free up space on your computer']
 
@@ -55,9 +55,7 @@ export function Plans() {
       title="Plans"
       bar={
         account ? (
-          <Link className="button quiet" href="/">
-            Your account
-          </Link>
+          <Nav />
         ) : (
           <Link className="button quiet" href={`/login${query({ next: '/plans' })}`}>
             Sign in

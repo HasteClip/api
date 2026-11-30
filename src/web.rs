@@ -9,6 +9,11 @@
 //! - `/login/email`: the link in a sign-in email.
 //! - `/oauth/<provider>` and its `/callback`: Google and Discord.
 //!
+//! The signed-in browser's cloud clips are under `/api/cloud/…`, through the
+//! same functions the desktop app's `/v1/cloud/…` use (`cloud.rs`): their
+//! pictures and videos come decrypted, for the owner only, never kept by
+//! Cloudflare.
+//!
 //! No scripts but our own, nothing tracked. Two cookies, both `HttpOnly`
 //! and `SameSite=Lax`, on this host only: the session (`hc_session`), and a
 //! random one that ties an emailed sign-in link to the browser that asked
@@ -332,7 +337,7 @@ pub async fn oauth_back(
     };
     // Linking from the account page: back there, still signed in as before.
     if saved.link_to.is_some() {
-        return see("/?linked=1");
+        return see("/account?linked=1");
     }
     match db::account(&app.db, account_id).await {
         Ok(Some(account)) if account.banned_at.is_none() => {
@@ -735,6 +740,194 @@ pub async fn delete_account(app: &App, account: &Account) -> Result<(), String> 
     Ok(())
 }
 
+// Cloud clips.
+
+/// The signed-in browser's account, or the answer that it isn't.
+async fn account_of(app: &App, headers: &HeaderMap) -> Result<Account, Response> {
+    match signed_in(app, headers).await {
+        Ok(Some((_, a))) => Ok(a),
+        Ok(None) => Err(signed_out()),
+        Err(e) => Err(broken(e)),
+    }
+}
+
+/// Someone's own clip or picture: Cloudflare never keeps it (it's
+/// already `Cache-Control: private` for browsers).
+fn own_file(mut res: Response) -> Response {
+    res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("no-store"));
+    res
+}
+
+pub async fn cloud_storage(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::storage_of(&app, &account).await {
+        Ok(s) => json(&s),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn cloud_clips(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::list_of(&app, &account).await {
+        Ok(l) => json(&l),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::picture(&app, &account, &id).await {
+        Ok(r) => own_file(r),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct VideoQuery {
+    original: Option<String>,
+}
+
+/// A clip to watch: its web copy, or `?original=1`, the clip itself.
+pub async fn cloud_video(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<VideoQuery>,
+) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::stream(&app, &account, &id, q.original.is_some(), &headers).await {
+        Ok(r) => own_file(r),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The clip itself, to save.
+pub async fn cloud_download(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::download_file(&app, &account, &id, &headers).await {
+        Ok(r) => own_file(r),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// A share link for the clip (made, or the one it has).
+pub async fn cloud_link(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    // Shared as one of the account's computers, or (signed in only on the
+    // web so far) as an uploader of its own.
+    let uploader = match db::uploader_of_account(&app.db, account.id).await {
+        Ok(Some(u)) => u,
+        Ok(None) => match db::add_account_uploader(&app.db, account.id, &ids::token_hash(&ids::token())).await {
+            Ok(u) => u,
+            Err(e) => return broken(e),
+        },
+        Err(e) => return broken(e),
+    };
+    match crate::cloud::share(&app, &account, uploader, &id).await {
+        Ok(l) => json(&l),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DeleteQuery {
+    now: Option<String>,
+}
+
+/// Into Recently deleted, or `?now=1` gone for good.
+pub async fn cloud_delete(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<DeleteQuery>,
+) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::remove(&app, &account, &id, q.now.is_some()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn cloud_restore(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::bring_back(&app, &account, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NewName {
+    title: String,
+}
+
+/// A new name for the clip: its title in its details (the rest as they are).
+pub async fn cloud_rename(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(n): Json<NewName>,
+) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    let title: String = n.title.chars().filter(|c| !c.is_control()).take(200).collect();
+    let title = title.trim();
+    if title.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "Give it a name.");
+    }
+    let renamed = async {
+        let clip = crate::cloud::own(&app, &account, &id).await?;
+        let mut meta = crate::cloud::meta_of(&app, &clip)?;
+        if !meta.is_object() {
+            meta = json!({});
+        }
+        meta["title"] = json!(title);
+        crate::cloud::rename_meta(&app, &clip, &meta).await
+    };
+    match renamed.await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 /// JSON asked for that isn't there.
 pub async fn no_such_api() -> Response {
     error(StatusCode::NOT_FOUND, "There's nothing here.")
@@ -786,7 +979,8 @@ pub async fn files(uri: Uri) -> Response {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
             "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; \
-             connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+             media-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; \
+             frame-ancestors 'none'",
         ),
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

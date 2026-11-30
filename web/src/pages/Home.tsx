@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { getAccount, go, post, type Account } from '../api'
 import { ago, date, dollars, storage } from '../format'
 import { Link, navigate, useLocation } from '../router'
-import { ErrorText, Loading, Page } from '../ui'
+import { ErrorText, Loading, Nav, Page } from '../ui'
 
 /** What the plan panel says: its name, its lines, and whether it warns. */
 export function planView(a: Account, now = new Date()) {
@@ -47,7 +47,7 @@ export function Home() {
   useEffect(() => {
     void load()
     // Said once: the address goes back to plain.
-    if (q.has('linked')) history.replaceState(null, '', '/')
+    if (q.has('linked')) history.replaceState(null, '', '/account')
   }, [load, q])
 
   const act = async (what: () => Promise<unknown>, then?: () => void) => {
@@ -60,7 +60,6 @@ export function Home() {
     }
   }
 
-  const signOut = () => act(() => post('/api/sign-out'), () => navigate('/login'))
   const manage = () =>
     act(async () => {
       setOpening(true)
@@ -75,14 +74,7 @@ export function Home() {
   if (!account) return error ? <Page title="Your account"><ErrorText>{error}</ErrorText></Page> : <Loading />
   const plan = planView(account)
   return (
-    <Page
-      title="Your account"
-      bar={
-        <button className="button quiet" type="button" onClick={signOut}>
-          Sign out
-        </button>
-      }
-    >
+    <Page title="Your account" bar={<Nav />}>
       <div className="account">
         <h1>Your account</h1>
         <p className="lead">{account.email}</p>

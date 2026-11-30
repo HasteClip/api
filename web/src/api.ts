@@ -87,3 +87,40 @@ export function go(to: string, navigate: (to: string) => void) {
   if (to.startsWith('/')) navigate(to)
   else location.assign(to)
 }
+
+/** The account's cloud storage. */
+export type Storage = {
+  /** Bytes used, and the plan's room. */
+  used: number
+  quota: number
+  /** Whether clips can be added now (a plan it has now). */
+  writable: boolean
+  /** After a plan ends: when its clips go. */
+  kept_until: string | null
+}
+
+/** A clip in the cloud, as listed. */
+export type CloudClip = {
+  id: string
+  state: 'uploading' | 'ready' | string
+  title: string
+  game: string | null
+  recorded_at: string | null
+  duration_ms: number
+  width: number
+  height: number
+  size: number
+  has_original: boolean
+  /** A smaller copy for watching: the clip itself is "Original quality". */
+  has_web: boolean
+  has_thumb: boolean
+  /** In Recently deleted since then. */
+  deleted_at: string | null
+  link: string | null
+}
+
+export const del = <T>(path: string) => call<T>('DELETE', path)
+export const patch = <T>(path: string, body?: unknown) => call<T>('PATCH', path, body)
+
+export const clipUrl = (id: string, what: 'thumb' | 'video' | 'download', original = false) =>
+  `/api/cloud/clips/${encodeURIComponent(id)}/${what}${original ? '?original=1' : ''}`

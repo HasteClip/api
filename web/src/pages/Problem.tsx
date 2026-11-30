@@ -45,7 +45,7 @@ export function Problem() {
         <Notice
           title={`That ${p} account is in use`}
           text="It already signs in to another HasteClip account. Unlink it there first."
-          button={{ label: 'Your account', href: '/' }}
+          button={{ label: 'Your account', href: '/account' }}
         />
       )
     case 'banned':

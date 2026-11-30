@@ -2,8 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from 'react'
 import { getAccount, post, type Account } from '../api'
-import { Link, navigate, query } from '../router'
-import { ErrorText, Loading, Notice, Page } from '../ui'
+import { navigate, query } from '../router'
+import { ErrorText, Loading, Nav, Notice, Page } from '../ui'
 
 export function Delete() {
   const [account, setAccount] = useState<Account | null>(null)
@@ -43,11 +43,7 @@ export function Delete() {
   return (
     <Page
       title="Delete your account"
-      bar={
-        <Link className="button quiet" href="/">
-          Your account
-        </Link>
-      }
+      bar={<Nav />}
     >
       <section className="auth">
         <h1>Delete your account?</h1>
