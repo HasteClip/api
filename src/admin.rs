@@ -19,7 +19,7 @@ pub async fn run(app: &App, args: &[String]) -> Result<(), String> {
         Some("reports") => reports(app).await,
         Some("remove") => {
             let clip = find(app, clip_arg()?).await?;
-            cleanup::remove(app, &clip).await?;
+            cleanup::stop(app, &clip, "taken_down").await?;
             let closed = db::resolve_reports(&app.db, &clip.id).await.map_err(|e| e.to_string())?;
             println!("Removed {} (\"{}\"), closed {closed} report(s).", clip.id, clip.title);
             Ok(())
@@ -29,7 +29,7 @@ pub async fn run(app: &App, args: &[String]) -> Result<(), String> {
             db::ban(&app.db, clip.uploader_id).await.map_err(|e| e.to_string())?;
             let all = db::clips_of(&app.db, clip.uploader_id).await.map_err(|e| e.to_string())?;
             for c in &all {
-                cleanup::remove(app, c).await?;
+                cleanup::stop(app, c, "taken_down").await?;
                 db::resolve_reports(&app.db, &c.id).await.map_err(|e| e.to_string())?;
             }
             println!("Banned uploader {} and removed all {} of their clips.", clip.uploader_id, all.len());

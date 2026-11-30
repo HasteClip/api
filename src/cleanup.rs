@@ -37,6 +37,15 @@ pub async fn remove(app: &App, clip: &Clip) -> Result<(), String> {
     Ok(())
 }
 
+/// Stop a shared clip's link for `reason` (`unshared`, `unwatched`,
+/// `taken_down`): removed, and the reason kept for its owner's app.
+pub async fn stop(app: &App, clip: &Clip, reason: &str) -> Result<(), String> {
+    if clip.is_ready() {
+        db::add_stopped(&app.db, &clip.id, clip.uploader_id, reason).await.map_err(|e| e.to_string())?;
+    }
+    remove(app, clip).await
+}
+
 /// Give up on a clip's new version: its upload (or what it uploaded), its
 /// thumbnail, and it. The clip stays as it was.
 pub async fn drop_replacement(app: &App, r: &Replacement) -> Result<(), String> {
@@ -100,8 +109,14 @@ async fn sweep(app: &App) {
         (Err(e), _) | (_, Err(e)) => return tracing::warn!("sweep: {e}"),
     };
     let mut removed = 0;
-    for clip in stale.iter().chain(&unwatched) {
+    for clip in &stale {
         match remove(app, clip).await {
+            Ok(()) => removed += 1,
+            Err(e) => tracing::warn!(clip = clip.id, "sweep: couldn't remove: {e}"),
+        }
+    }
+    for clip in &unwatched {
+        match stop(app, clip, "unwatched").await {
             Ok(()) => removed += 1,
             Err(e) => tracing::warn!(clip = clip.id, "sweep: couldn't remove: {e}"),
         }

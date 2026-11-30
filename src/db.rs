@@ -311,6 +311,30 @@ pub async fn unwatched(db: &PgPool, days: i32) -> sqlx::Result<Vec<Clip>> {
     .await
 }
 
+/// A link stopped working, and why (`unshared`, `unwatched`, `taken_down`).
+pub async fn add_stopped(db: &PgPool, id: &str, uploader_id: i64, reason: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "insert into stopped_links (id, uploader_id, reason) values ($1, $2, $3) \
+         on conflict (id) do update set reason = excluded.reason, stopped_at = now()",
+    )
+    .bind(id)
+    .bind(uploader_id)
+    .bind(reason)
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+/// Why link `id` stopped, and who shared it: `(uploader, reason)`.
+pub async fn stopped(db: &PgPool, id: &str) -> sqlx::Result<Option<(i64, String)>> {
+    sqlx::query_as("select uploader_id, reason from stopped_links where id = $1").bind(id).fetch_optional(db).await
+}
+
+/// The link's address is in use again.
+pub async fn forget_stopped(db: &PgPool, id: &str) -> sqlx::Result<()> {
+    sqlx::query("delete from stopped_links where id = $1").bind(id).execute(db).await.map(drop)
+}
+
 pub async fn add_report(
     db: &PgPool,
     clip_id: &str,
@@ -620,6 +644,18 @@ mod tests {
         assert_eq!(swept(db.clone()).await, 0);
         sqlx::query("update accounts set plan_ended_at = now() - interval '91 days'").execute(&db).await.unwrap();
         assert_eq!(swept(db.clone()).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn stopped_links_say_why(db: PgPool) {
+        let u = someone(&db).await;
+        add_stopped(&db, "aaaaaaaaaa", u, "unwatched").await.unwrap();
+        assert_eq!(stopped(&db, "aaaaaaaaaa").await.unwrap(), Some((u, "unwatched".into())));
+        // Stopped again later, for another reason: the newest is kept.
+        add_stopped(&db, "aaaaaaaaaa", u, "taken_down").await.unwrap();
+        assert_eq!(stopped(&db, "aaaaaaaaaa").await.unwrap().unwrap().1, "taken_down");
+        forget_stopped(&db, "aaaaaaaaaa").await.unwrap();
+        assert_eq!(stopped(&db, "aaaaaaaaaa").await.unwrap(), None);
     }
 
     #[sqlx::test]

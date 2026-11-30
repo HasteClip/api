@@ -171,7 +171,7 @@ async fn run() -> Result<(), String> {
             Router::new()
                 .route("/v1/clips", post(api::share).get(api::list))
                 .route("/v1/clips/{id}/complete", post(api::complete))
-                .route("/v1/clips/{id}", axum::routing::delete(api::unshare).patch(api::rename))
+                .route("/v1/clips/{id}", axum::routing::get(api::state).delete(api::unshare).patch(api::rename))
                 .route("/v1/clips/{id}/replace", post(api::replace))
                 .route("/v1/clips/{id}/replace/complete", post(api::finish_replace))
                 .route("/v1/auth/sign-out", post(account_api::sign_out))

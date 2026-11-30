@@ -118,6 +118,10 @@ pub struct Share {
     game: Option<String>,
     /// The thumbnail's size, when there's one to upload (a JPEG).
     thumb_size: Option<i32>,
+    /// A link of this app's (or its account's) that stopped because nobody
+    /// watched it: the clip gets its address back.
+    #[serde(default)]
+    revive: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -200,7 +204,13 @@ pub async fn share(
     Json(s): Json<Share>,
 ) -> Result<(StatusCode, Json<Upload>), ApiError> {
     check(&app, &uploader, &s, 0).await?;
-    let id = ids::clip_id();
+    // A link that only stopped because nobody watched it: back at the same
+    // address, so it works again wherever it was posted.
+    let revived = match &s.revive {
+        Some(old) if revivable(&app, &uploader, old).await? => Some(old.clone()),
+        _ => None,
+    };
+    let id = revived.clone().unwrap_or_else(ids::clip_id);
     let video_key = format!("clips/{id}/video.mp4");
     let thumb_key = s.thumb_size.map(|_| format!("clips/{id}/thumb.jpg"));
     let upload_id = app.storage.start_upload(&video_key).await.map_err(|e| ApiError::internal("bucket", e))?;
@@ -228,6 +238,9 @@ pub async fn share(
     if let Err(e) = added {
         let _ = app.storage.abort_upload(&video_key, &upload_id).await;
         return Err(e.into());
+    }
+    if revived.is_some() {
+        db::forget_stopped(&app.db, &id).await?;
     }
 
     let size = s.size as u64;
@@ -443,7 +456,7 @@ pub async fn unshare(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let clip = own_clip(&app, &uploader, &id).await?;
-    cleanup::remove(&app, &clip).await.map_err(|e| ApiError::internal("unshare", e))?;
+    cleanup::stop(&app, &clip, "unshared").await.map_err(|e| ApiError::internal("unshare", e))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -507,6 +520,57 @@ pub async fn list(State(app): State<Arc<App>>, uploader: Uploader) -> Result<Jso
             })
             .collect(),
     ))
+}
+
+/// Whether link `id` stopped only because nobody watched it, and was this
+/// uploader's (or their account's): it can have its address back.
+async fn revivable(app: &App, uploader: &Uploader, id: &str) -> Result<bool, ApiError> {
+    if !ids::is_clip_id(id) || db::clip(&app.db, id).await?.is_some() {
+        return Ok(false);
+    }
+    match db::stopped(&app.db, id).await? {
+        Some((by, reason)) if reason == "unwatched" => owns(app, uploader, by).await,
+        _ => Ok(false),
+    }
+}
+
+/// Whether `uploader_id`'s clips are this uploader's to deal with: its own,
+/// or its account's.
+async fn owns(app: &App, uploader: &Uploader, uploader_id: i64) -> Result<bool, ApiError> {
+    if uploader_id == uploader.id {
+        return Ok(true);
+    }
+    Ok(match uploader.account {
+        Some(a) => accounts::uploader_account(&app.db, uploader_id).await? == Some(a),
+        None => false,
+    })
+}
+
+#[derive(Serialize)]
+pub struct LinkState {
+    /// `uploading`, `ready`, or `gone`.
+    state: String,
+    views: Option<i64>,
+    /// Why it's gone: `unshared`, `unwatched`, `taken_down`.
+    reason: Option<String>,
+}
+
+/// How one of this app's links is: there (and watched how often), or gone
+/// and why.
+pub async fn state(
+    State(app): State<Arc<App>>,
+    uploader: Uploader,
+    Path(id): Path<String>,
+) -> Result<Json<LinkState>, ApiError> {
+    if let Ok(clip) = own_clip(&app, &uploader, &id).await {
+        return Ok(Json(LinkState { state: clip.state.clone(), views: Some(clip.views), reason: None }));
+    }
+    match db::stopped(&app.db, &id).await? {
+        Some((by, reason)) if owns(&app, &uploader, by).await? => {
+            Ok(Json(LinkState { state: "gone".into(), views: None, reason: Some(reason) }))
+        }
+        _ => Err(ApiError::new(StatusCode::NOT_FOUND, "That clip isn't shared.")),
+    }
 }
 
 /// The uploader's own clip `id` (or their account's); someone else's is
