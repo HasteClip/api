@@ -8,9 +8,16 @@
 //! or the plans page asks for a Checkout Session and opens it. Stripe tells
 //! us how it went with webhooks (`POST /v1/billing/webhook`), and on each
 //! one we fetch the subscription as it is now and write that down, so
-//! events arriving late or twice change nothing. They change plans, update
-//! cards and cancel in Stripe's customer portal (`/v1/billing/manage`), or
-//! at Link, where Stripe sends receipts.
+//! events arriving late or twice change nothing.
+//!
+//! Someone with a plan changes it (another plan, or monthly to yearly and
+//! back) on Stripe's page confirming that one change (`/v1/billing/switch`),
+//! which shows what's due. A move up happens at once, the difference for
+//! the rest of the period paid then; a move down waits for the end of
+//! what's paid for (Stripe keeps it as a subscription schedule), and can be
+//! called off until then (`/v1/billing/keep`). Cards, receipts and
+//! cancelling are in Stripe's customer portal (`/v1/billing/manage`), or at
+//! Link, where Stripe sends receipts.
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -127,14 +134,14 @@ async fn price(app: &App, plan: &Plan, interval: &str) -> Result<String, Billing
 }
 
 /// A Checkout page for `account` to subscribe to `plan`: its address.
-/// Someone with a plan already changes it in the portal instead, so
-/// nobody ends up paying for two.
+/// Someone with a plan already switches it instead ([`switch`]), so nobody
+/// ends up paying for two.
 pub async fn checkout(app: &App, account: &Account, plan: &Plan, interval: &str) -> Result<String, BillingError> {
     if !matches!(interval, "month" | "year") {
         return Err(BillingError("Choose monthly or yearly.".into()));
     }
     if account.plan().is_some() {
-        return Err(BillingError("You already have a plan. Change it under Manage plan.".into()));
+        return Err(BillingError("You already have a plan: switch to another in Plans.".into()));
     }
     let price = price(app, plan, interval).await?;
     let base = &app.config.app_url;
@@ -157,6 +164,91 @@ pub async fn checkout(app: &App, account: &Account, plan: &Plan, interval: &str)
     }
     let session = call(app, reqwest::Method::POST, "checkout/sessions", &form).await?;
     session["url"].as_str().map(str::to_owned).ok_or_else(|| BillingError::broken("checkout", "no url"))
+}
+
+/// A page of Stripe's confirming `account`'s change to `plan` and
+/// `interval`, with what's due now, or when it happens (a move down waits
+/// for the end of what's paid for). Its address. While a change waits,
+/// it's kept first ([`keep`]): Stripe would put the new one on top of it.
+pub async fn switch(app: &App, account: &Account, plan: &Plan, interval: &str) -> Result<String, BillingError> {
+    if !matches!(interval, "month" | "year") {
+        return Err(BillingError("Choose monthly or yearly.".into()));
+    }
+    let (Some(customer), Some(sub), Some(now)) =
+        (&account.stripe_customer_id, &account.subscription_id, account.plan().and_then(self::plan))
+    else {
+        return Err(BillingError("You don't have a plan to change yet.".into()));
+    };
+    let every = account.plan_interval.as_deref().unwrap_or("month");
+    if now.key == plan.key && every == interval {
+        return Err(BillingError("That's your plan already.".into()));
+    }
+    let subscription = call(app, reqwest::Method::GET, &format!("subscriptions/{sub}"), &[]).await?;
+    if let Some(schedule) = subscription["schedule"].as_str() {
+        let s = call(app, reqwest::Method::GET, &format!("subscription_schedules/{schedule}"), &[]).await?;
+        if let Some(at) = waiting_until(&s, OffsetDateTime::now_utc().unix_timestamp()) {
+            return Err(BillingError(format!(
+                "Your plan already changes on {}. Keep your plan first to choose another.",
+                day(at)
+            )));
+        }
+        // Done changing (Stripe lets a schedule go a second after its
+        // change): nothing's lost letting it go now.
+        call(app, reqwest::Method::POST, &format!("subscription_schedules/{schedule}/release"), &[]).await?;
+    }
+    let item = subscription["items"]["data"][0]["id"]
+        .as_str()
+        .ok_or_else(|| BillingError::broken("switch", "a subscription without an item"))?;
+    let price = price(app, plan, interval).await?;
+    let base = &app.config.app_url;
+    // Where the page goes once it's confirmed: it says what happens, and
+    // when.
+    let mut thanks = format!("{base}/thanks?plan={}&interval={interval}", plan.key);
+    if waits((now, every), (plan, interval)) {
+        thanks.push_str("&later=1");
+    }
+    let form = [
+        field("customer", customer),
+        field("return_url", format!("{base}/account")),
+        field("flow_data[type]", "subscription_update_confirm"),
+        field("flow_data[subscription_update_confirm][subscription]", sub),
+        field("flow_data[subscription_update_confirm][items][0][id]", item),
+        field("flow_data[subscription_update_confirm][items][0][price]", &price),
+        field("flow_data[subscription_update_confirm][items][0][quantity]", 1),
+        field("flow_data[after_completion][type]", "redirect"),
+        field("flow_data[after_completion][redirect][return_url]", thanks),
+    ];
+    let session = call(app, reqwest::Method::POST, "billing_portal/sessions", &form).await?;
+    session["url"].as_str().map(str::to_owned).ok_or_else(|| BillingError::broken("switch", "no url"))
+}
+
+/// Call off `account`'s change waiting for the end of the period: the plan
+/// goes on as it is. Written down at once (not when Stripe's webhook comes),
+/// so the app and the account page show it straight away.
+pub async fn keep(app: &App, account: &Account) -> Result<(), BillingError> {
+    let (Some(sub), Some(_)) = (&account.subscription_id, account.plan()) else {
+        return Err(BillingError("You don't have a plan yet.".into()));
+    };
+    let subscription = call(app, reqwest::Method::GET, &format!("subscriptions/{sub}"), &[]).await?;
+    // Let go of, never cancelled: cancelling a schedule cancels its
+    // subscription too.
+    if let Some(schedule) = subscription["schedule"].as_str() {
+        call(app, reqwest::Method::POST, &format!("subscription_schedules/{schedule}/release"), &[]).await?;
+    }
+    sync(app, sub).await
+}
+
+/// Whether a change from one price to another waits for the end of what's
+/// paid for, as the portal is set up to (`scripts/stripe-setup.sh`): it
+/// costs less each time, or it's billed more often (yearly to monthly).
+pub fn waits(from: (&Plan, &str), to: (&Plan, &str)) -> bool {
+    let cost = |(p, every): (&Plan, &str)| if every == "year" { p.year } else { p.month };
+    cost(to) < cost(from) || (from.1 == "year" && to.1 == "month")
+}
+
+/// A date as people read it: "30 December 2026".
+fn day(t: OffsetDateTime) -> String {
+    t.format(time::macros::format_description!("[day padding:none] [month repr:long] [year]")).unwrap_or_default()
 }
 
 /// Stripe's customer portal for `account`: change plan, card, cancel.
@@ -218,8 +310,16 @@ async fn handle(app: &App, kind: &str, object: &Value) -> Result<(), BillingErro
 /// Fetch the subscription from Stripe and write down what it is now.
 async fn sync(app: &App, sub_id: &str) -> Result<(), BillingError> {
     let sub = call(app, reqwest::Method::GET, &format!("subscriptions/{sub_id}"), &[]).await?;
-    let state =
+    let mut state =
         read_subscription(&sub).ok_or_else(|| BillingError::broken("sync", format!("{sub_id} isn't a plan")))?;
+    // A change waiting for the period's end (a move down): its schedule's
+    // next phase.
+    if let Some(schedule) = sub["schedule"].as_str() {
+        let form = [field("expand[]", "phases.items.price")];
+        let s = call(app, reqwest::Method::GET, &format!("subscription_schedules/{schedule}"), &form).await?;
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        state.next = next_phase(&s, now);
+    }
     let customer = sub["customer"].as_str().unwrap_or("");
     let account = match db::account_by_customer(&app.db, customer).await.map_err(|e| BillingError::broken("sync", e))? {
         Some(a) => Some(a.id),
@@ -243,6 +343,8 @@ struct Subscription {
     status: String,
     period_end: Option<OffsetDateTime>,
     cancels: bool,
+    /// What it changes to at the end of the period, and when.
+    next: Option<(String, String, OffsetDateTime)>,
 }
 
 impl Subscription {
@@ -254,8 +356,27 @@ impl Subscription {
             status: &self.status,
             period_end: self.period_end,
             cancels: self.cancels,
+            next: self.next.as_ref().map(|(p, i, at)| (p.as_str(), i.as_str(), *at)),
         }
     }
+}
+
+/// When a subscription schedule changes its subscription next, after `now`
+/// (`None`: it has nothing left to change).
+fn waiting_until(schedule: &Value, now: i64) -> Option<OffsetDateTime> {
+    let t = schedule["phases"].as_array()?.iter().filter_map(|p| p["start_date"].as_i64()).find(|t| *t > now)?;
+    OffsetDateTime::from_unix_timestamp(t).ok()
+}
+
+/// A subscription schedule's next phase, after `now`: the plan and interval
+/// it changes to, and when (`None` if it isn't one of ours).
+fn next_phase(schedule: &Value, now: i64) -> Option<(String, String, OffsetDateTime)> {
+    let phase = schedule["phases"].as_array()?.iter().find(|p| p["start_date"].as_i64().is_some_and(|t| t > now))?;
+    let key = phase["items"][0]["price"]["lookup_key"].as_str()?;
+    let (plan, interval) = key.rsplit_once('_')?;
+    plan_known(plan)?;
+    let at = OffsetDateTime::from_unix_timestamp(phase["start_date"].as_i64()?).ok()?;
+    Some((plan.to_owned(), interval.to_owned(), at))
 }
 
 /// Read one of our plans out of a Stripe subscription. Its period's end is
@@ -275,6 +396,7 @@ fn read_subscription(sub: &Value) -> Option<Subscription> {
         status: sub["status"].as_str()?.to_owned(),
         period_end: end.and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok()),
         cancels,
+        next: None,
     })
 }
 
@@ -317,6 +439,46 @@ fn hex(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_at_the_period_end_is_its_schedule_next_phase() {
+        let schedule = serde_json::json!({ "phases": [
+            { "start_date": 1_000, "items": [{ "price": { "lookup_key": "pro_year" } }] },
+            { "start_date": 5_000, "items": [{ "price": { "lookup_key": "plus_month" } }] },
+        ]});
+        let (plan, interval, at) = next_phase(&schedule, 2_000).unwrap();
+        assert_eq!((plan.as_str(), interval.as_str(), at.unix_timestamp()), ("plus", "month", 5_000));
+        // Past its last phase, or a price that isn't one of ours: none.
+        assert_eq!(next_phase(&schedule, 6_000), None);
+        let other = serde_json::json!({ "phases": [{ "start_date": 5_000, "items": [{ "price": { "lookup_key": "gold_month" } }] }] });
+        assert_eq!(next_phase(&other, 2_000), None);
+        // Still to change (whatever to), or done: the portal's schedule for
+        // a move down lets go a second after it.
+        assert_eq!(waiting_until(&other, 2_000).map(|t| t.unix_timestamp()), Some(5_000));
+        let done = serde_json::json!({ "phases": [{ "start_date": 1_000 }, { "start_date": 5_000 }] });
+        assert_eq!(waiting_until(&done, 5_000), None);
+    }
+
+    #[test]
+    fn a_move_down_waits_for_the_end_of_the_period() {
+        let (plus, pro) = (plan("plus").unwrap(), plan("pro").unwrap());
+        // Up: at once.
+        assert!(!waits((plus, "month"), (pro, "month")));
+        assert!(!waits((plus, "month"), (plus, "year")));
+        assert!(!waits((pro, "month"), (plus, "year")), "billed less often, and more each time");
+        assert!(!waits((plus, "year"), (pro, "year")));
+        // Down: at the end of the period.
+        assert!(waits((pro, "month"), (plus, "month")));
+        assert!(waits((plus, "year"), (plus, "month")));
+        assert!(waits((plus, "year"), (pro, "month")), "billed more often");
+        assert!(waits((pro, "year"), (plus, "year")));
+    }
+
+    #[test]
+    fn dates_read_plainly() {
+        let t = OffsetDateTime::from_unix_timestamp(1_798_657_698).unwrap();
+        assert_eq!(day(t), "30 December 2026");
+    }
 
     fn sign(secret: &str, t: i64, body: &[u8]) -> String {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();

@@ -1,12 +1,16 @@
 // The plans: Free, Plus and Pro, priced monthly (or yearly, for someone who
 // pays yearly already, or who chose it). Choosing one goes to Stripe's
-// Checkout; someone with a plan changes it in Stripe's portal instead.
+// Checkout. Someone with a plan switches (another plan, or monthly to yearly
+// and back) on Stripe's page confirming that change, which shows what's due;
+// a move down waits for the end of what's paid for, and until then it can
+// be called off (Keep), but nothing else chosen.
 
 import { useEffect, useState } from 'react'
 import { getAccount, getConfig, go, post, type Account, type Config } from '../api'
-import { dollars, perMonth, storage } from '../format'
+import { billed, date, dollars, perMonth, storage } from '../format'
 import { Link, navigate, query, useLocation } from '../router'
 import { ErrorText, Loading, Nav, Page } from '../ui'
+import { keepLabel } from './Home'
 
 const LINES = ['Links that never stop working', 'Links in original quality', 'Free up space on your computer']
 
@@ -32,23 +36,41 @@ export function Plans() {
   const asked = q.get('interval')
   const yearly = asked ? asked === 'year' : account?.plan?.interval === 'year'
   const interval = yearly ? 'year' : 'month'
-  const current = account?.plan?.key ?? null
+  const current = account?.plan ?? null
+  const next = current?.next ?? null
   const setYearly = (y: boolean) => navigate(`/plans${query({ interval: y ? 'year' : 'month' })}`, { replace: true })
 
-  const choose = async (key: string) => {
+  const run = async (what: () => Promise<void>) => {
     setError('')
-    if (!account) return navigate(`/login${query({ next: `/plans?interval=${interval}` })}`)
     setBusy(true)
     try {
-      const page = current
-        ? await post<{ url: string }>('/api/billing/manage')
-        : await post<{ url: string }>('/api/billing/checkout', { plan: key, interval })
-      go(page.url, navigate)
+      await what()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setBusy(false)
     }
   }
+  // Checkout for a first plan, Stripe's confirming page for a change.
+  const choose = (key: string) => {
+    if (!account) return navigate(`/login${query({ next: `/plans?interval=${interval}` })}`)
+    return run(async () => {
+      const page = current
+        ? await post<{ url: string }>('/api/billing/switch', { plan: key, interval })
+        : await post<{ url: string }>('/api/billing/checkout', { plan: key, interval })
+      go(page.url, navigate)
+    })
+  }
+  const manage = () =>
+    run(async () => {
+      const page = await post<{ url: string }>('/api/billing/manage')
+      go(page.url, navigate)
+    })
+  const keep = () =>
+    run(async () => {
+      await post('/api/billing/keep')
+      setAccount(await getAccount())
+      setBusy(false)
+    })
 
   return (
     <Page
@@ -78,6 +100,12 @@ export function Plans() {
         </div>
         <ErrorText>{error}</ErrorText>
         {!config.buyable && <p className="fine">Plans can’t be bought yet.</p>}
+        {current && next && (
+          <p className="fine">
+            Your plan changes to {next.name}, {billed(next.interval)}, on {date(next.at)}. To choose another, keep your plan
+            first.
+          </p>
+        )}
         <div className="cards">
           <article className="card">
             <h2>
@@ -92,13 +120,28 @@ export function Plans() {
             </ul>
           </article>
           {config.plans.map((p, i) => {
-            const theirs = current === p.key
-            const label = theirs ? 'Manage plan' : current ? `Switch to ${p.name}` : `Choose ${p.name}`
+            const theirs = current?.key === p.key && current.interval === interval
+            const coming = next?.key === p.key && next.interval === interval
+            // Its button: choosing it, switching to it, keeping it (a change
+            // waits), or the plan as it is. The change that waits has none.
+            let button: { label: string; act: () => void; quiet: boolean; off?: boolean } | null
+            if (!current) button = { label: `Choose ${p.name}`, act: () => choose(p.key), quiet: false }
+            else if (theirs && next) button = { label: keepLabel(current), act: keep, quiet: false }
+            else if (theirs) button = { label: 'Manage plan', act: manage, quiet: true }
+            else if (coming) button = null
+            else
+              button = {
+                label: current.key === p.key ? `Switch to ${billed(interval)}` : `Switch to ${p.name}`,
+                act: () => choose(p.key),
+                quiet: true,
+                off: next !== null,
+              }
             return (
               <article key={p.key} className={i === config.plans.length - 1 ? 'card featured' : 'card'}>
                 <h2>
                   {p.name}
                   {theirs && <span className="yours">Your plan</span>}
+                  {coming && next && <span className="yours">From {date(next.at)}</span>}
                 </h2>
                 <p className="price">
                   {dollars(yearly ? p.year : p.month)}
@@ -110,18 +153,25 @@ export function Plans() {
                     <li key={l}>{l}</li>
                   ))}
                 </ul>
-                <button
-                  className={theirs || current ? 'button quiet wide' : 'button wide'}
-                  type="button"
-                  onClick={() => choose(p.key)}
-                  disabled={busy || !config.buyable}
-                >
-                  {label}
-                </button>
+                {button && (
+                  <button
+                    className={button.quiet ? 'button quiet wide' : 'button wide'}
+                    type="button"
+                    onClick={button.act}
+                    disabled={busy || !config.buyable || button.off}
+                  >
+                    {button.label}
+                  </button>
+                )}
               </article>
             )
           })}
         </div>
+        {current && !next && (
+          <p className="fine">
+            Moving up, you pay only the difference for the rest of this period. Moving down starts when the period ends.
+          </p>
+        )}
         <p className="fine">Prices in US dollars, VAT included. Stripe handles the payment, and you can cancel any time.</p>
       </div>
     </Page>

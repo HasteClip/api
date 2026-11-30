@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { getAccount, go, post, type Account } from '../api'
-import { ago, date, dollars, storage } from '../format'
+import { ago, billed, date, dollars, storage } from '../format'
 import { Link, navigate, useLocation } from '../router'
 import { ErrorText, Loading, Nav, Page } from '../ui'
 
@@ -23,8 +23,15 @@ export function planView(a: Account, now = new Date()) {
   if (p.past_due) lines.push('Your last payment didn’t go through. Stripe will try again: check your card under Manage plan.')
   else if (p.period_end && p.cancels)
     lines.push(`It ends on ${date(p.period_end)}. After that you’re on Free, and your links get 90 days from then.`)
+  else if (p.next) lines.push(`Changes to ${p.next.name}, ${billed(p.next.interval)}, on ${date(p.next.at)}.`)
   else if (p.period_end) lines.push(`Renews on ${date(p.period_end)}.`)
   return { name: p.name, lines, warn: p.past_due }
+}
+
+/** The button calling off a change that waits: `Keep Pro`, or `Keep yearly`
+ *  when only how often it's billed changes. */
+export function keepLabel(p: NonNullable<Account['plan']>) {
+  return p.next?.key === p.key ? `Keep ${billed(p.interval)}` : `Keep ${p.name}`
 }
 
 export function Home() {
@@ -33,6 +40,7 @@ export function Home() {
   const [note, setNote] = useState(q.has('linked') ? 'Linked. You can sign in with it from now on.' : '')
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
+  const [keeping, setKeeping] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -71,6 +79,18 @@ export function Home() {
       }
     })
 
+  // Call off the change that waits: the plan goes on as it is.
+  const keep = () =>
+    act(async () => {
+      setKeeping(true)
+      try {
+        await post('/api/billing/keep')
+        await load()
+      } finally {
+        setKeeping(false)
+      }
+    })
+
   if (!account) return error ? <Page title="Your account"><ErrorText>{error}</ErrorText></Page> : <Loading />
   const plan = planView(account)
   return (
@@ -94,13 +114,28 @@ export function Home() {
             <p key={l}>{l}</p>
           ))}
           <div className="row-actions">
-            {!account.plan && (
+            {account.plan ? (
+              <Link className="button quiet" href="/plans">
+                Change plan
+              </Link>
+            ) : (
               <Link className="button" href="/plans">
                 See plans
               </Link>
             )}
+            {account.plan?.next && (
+              <button className="button quiet" type="button" onClick={keep} disabled={keeping}>
+                {keepLabel(account.plan)}
+              </button>
+            )}
             {account.manageable && (
-              <button className="button quiet" type="button" onClick={manage} disabled={opening}>
+              <button
+                className="button quiet"
+                type="button"
+                onClick={manage}
+                disabled={opening}
+                title="Your card, receipts or cancelling, on Stripe"
+              >
                 Manage plan
               </button>
             )}

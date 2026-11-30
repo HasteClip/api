@@ -52,6 +52,8 @@ export type Account = {
     period_end: string | null
     cancels: boolean
     past_due: boolean
+    /** A change waiting for the end of what's paid for: to this, then. */
+    next: { key: string; name: string; interval: 'month' | 'year' | string; at: string } | null
   } | null
   plan_ended_at: string | null
   manageable: boolean

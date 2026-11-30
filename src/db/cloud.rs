@@ -332,6 +332,7 @@ mod tests {
             status: "active",
             period_end: None,
             cancels: false,
+            next: None,
         };
         accounts::set_plan(db, a.id, &p).await.unwrap();
         a.id
