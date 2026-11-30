@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn the_email_has_the_code_and_a_safe_link() {
-        let h = html("123456", "https://account.hasteclip.com/login/email?t=a&b=\"c\"");
+        let h = html("123456", "https://app.hasteclip.com/login/email?t=a&b=\"c\"");
         // Shown in two groups, copied as one: no whitespace between them.
         assert!(h.contains(r#"<span>123</span><span style="padding-left:0.3em">456</span>"#));
         assert!(!h.contains("123 456"));

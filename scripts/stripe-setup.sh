@@ -62,7 +62,7 @@ config=$($STRIPE get /v1/billing_portal/configurations -d is_default=true -d lim
     sed -n 's/^ *"id": "\(bpc_[^"]*\)".*/\1/p' | head -1)
 $STRIPE post "/v1/billing_portal/configurations${config:+/$config}" \
     -d "business_profile[headline]=Your HasteClip plan" \
-    -d "default_return_url=${ACCOUNT_URL:-https://account.hasteclip.com}/" \
+    -d "default_return_url=${APP_URL:-https://app.hasteclip.com}/" \
     -d "features[payment_method_update][enabled]=true" \
     -d "features[invoice_history][enabled]=true" \
     -d "features[subscription_cancel][enabled]=true" \

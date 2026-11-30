@@ -1,0 +1,212 @@
+/* The web app: the share pages' look (hasteclip.com's tokens, from the
+   desktop app's own palette), dark and plain. */
+
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("/static/HankenGrotesk.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --stage: #0a0a0b;
+  --ground: #111215;
+  --base: #17181b;
+  --raise: #1e1f23;
+  --control: #2a2b30;
+  --control-h: #34353b;
+  --ink: #ececee;
+  --ink-2: #a2a4ab;
+  --ink-3: #6e7179;
+  --line: rgb(255 255 255 / 0.065);
+  --line-2: rgb(255 255 255 / 0.11);
+  --primary: #f2f2f3;
+  --primary-fg: #141518;
+  --gutter: max(16px, 4vw);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html {
+  background: var(--ground);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  font-family: "Hanken Grotesk", ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "ss01", "cv11";
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+a { color: inherit; }
+::selection { background: rgb(255 255 255 / 0.18); }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; border-radius: 4px; }
+
+.bar, main, footer {
+  width: 100%;
+  max-width: 76rem;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 64px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+.brand img { width: 24px; height: 24px; }
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--primary);
+  color: var(--primary-fg);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+.button:hover { background: #fff; }
+.button.quiet { background: var(--control); color: var(--ink); }
+.button.quiet:hover { background: var(--control-h); }
+
+main { flex: 1; padding-top: 8px; padding-bottom: 56px; }
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.25rem, 1rem + 1vw, 1.75rem);
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.notice { max-width: 34rem; margin: 14vh auto 0; text-align: center; }
+.notice p { color: var(--ink-2); }
+.field { display: block; margin-top: 20px; font-weight: 600; }
+.field span { color: var(--ink-3); font-weight: 400; }
+.field textarea, .field input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--base);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+footer {
+  padding-block: 24px 32px;
+  color: var(--ink-3);
+  font-size: 13px;
+  text-align: center;
+}
+footer a { color: var(--ink-2); text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+
+/* Signing in, the account, plans. */
+
+.bar form { margin: 0; }
+.button.wide { width: 100%; height: 42px; font-size: 15px; }
+.button.small { height: 30px; padding: 0 10px; font-size: 13px; }
+.button.danger { background: #e5484d; color: #fff; }
+.button.danger:hover { background: #f2555a; }
+
+.auth { max-width: 25rem; margin: 8vh auto 0; }
+.auth h1, .account h1, .plans h1 { margin-bottom: 8px; }
+.lead { margin: 0 0 24px; color: var(--ink-2); overflow-wrap: anywhere; }
+.lead strong { color: var(--ink); font-weight: 600; }
+.stack { display: flex; flex-direction: column; gap: 14px; }
+.stack .field { margin-top: 0; }
+.field input.code { font-size: 22px; font-weight: 600; letter-spacing: 0.2em; font-variant-numeric: tabular-nums; }
+.field input:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--primary); }
+.providers { display: flex; flex-direction: column; gap: 10px; }
+.or { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: var(--ink-3); font-size: 13px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line-2); }
+.error { margin: 0; color: #ff8a8d; font-size: 14px; }
+.ok { margin: 0 0 20px; padding: 10px 12px; border-radius: 8px; background: var(--raise); color: var(--ink); font-size: 14px; }
+.fine { margin: 20px 0 0; color: var(--ink-3); font-size: 14px; }
+.fine a { color: var(--ink-2); margin-left: 4px; }
+button.link { padding: 0; border: 0; background: none; color: var(--ink-2); font: inherit; text-decoration: underline; cursor: pointer; }
+button.link:hover, .fine a:hover { color: var(--ink); }
+.check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.consequences { margin: 0 0 24px; padding-left: 20px; color: var(--ink-2); }
+.consequences li { margin-bottom: 6px; }
+.notice .button { margin-top: 12px; }
+
+.account { max-width: 40rem; margin: 4vh auto 0; }
+.panel { margin-top: 16px; padding: 20px; border-radius: 12px; background: var(--base); box-shadow: inset 0 0 0 1px var(--line); }
+.panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.panel > h2 { margin-bottom: 12px; }
+.panel p { margin: 8px 0 0; color: var(--ink-2); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.badge { padding: 3px 10px; border-radius: 999px; background: var(--control); font-size: 13px; font-weight: 600; }
+.badge.warn { background: #4a2d00; color: #ffc46b; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.row-actions:empty { display: none; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.rows li:first-child { border-top: 0; padding-top: 4px; }
+.rows li div { display: flex; flex-direction: column; min-width: 0; }
+.rows li strong { font-weight: 600; overflow-wrap: anywhere; }
+.rows li span { color: var(--ink-3); font-size: 14px; overflow-wrap: anywhere; }
+.rows form { margin: 0; flex: none; }
+.danger-zone { margin-top: 32px; text-align: center; }
+
+.plans { max-width: 64rem; margin: 4vh auto 0; text-align: center; }
+.plans .lead { max-width: 34rem; margin-inline: auto; }
+.toggle { display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px; background: var(--base); box-shadow: inset 0 0 0 1px var(--line); }
+.toggle button { padding: 6px 14px; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.toggle button span { color: var(--ink-3); font-weight: 500; }
+.toggle button[aria-checked="true"] { background: var(--control); color: var(--ink); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 16px; margin-top: 28px; text-align: left; }
+.card { display: flex; flex-direction: column; padding: 24px; border-radius: 14px; background: var(--base); box-shadow: inset 0 0 0 1px var(--line); }
+.card.featured { box-shadow: inset 0 0 0 1.5px var(--line-2), 0 20px 60px -30px rgb(255 255 255 / 0.15); }
+.card h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.card h2 .yours { margin-left: 6px; color: var(--ink-3); font-size: 13px; font-weight: 500; }
+.price { margin: 10px 0 0; font-size: 34px; font-weight: 700; letter-spacing: -0.02em; }
+.price span { color: var(--ink-3); font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.note { margin: 2px 0 0; min-height: 1.5em; color: var(--ink-3); font-size: 14px; }
+.card ul { flex: 1; margin: 18px 0 22px; padding: 0; list-style: none; }
+.card li { position: relative; padding: 5px 0 5px 22px; color: var(--ink-2); font-size: 15px; }
+.card li::before { content: ""; position: absolute; left: 2px; top: 12px; width: 9px; height: 5px; border-left: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: rotate(-45deg); }
+.card form { margin: 0; }
+.plans .fine { max-width: 36rem; margin: 24px auto 0; }
+
+.button:disabled { opacity: 0.5; cursor: default; }
+.button:disabled:hover { background: var(--primary); }
+.button.quiet:disabled:hover { background: var(--control); }
+.field input:disabled { opacity: 0.6; }
+footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }

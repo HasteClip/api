@@ -18,13 +18,13 @@ pub struct Config {
     pub retention_days: Option<i32>,
     /// A Discord webhook that hears about new reports.
     pub report_webhook: Option<String>,
-    /// Where people sign in and see their account, like
-    /// `https://account.hasteclip.com`: its own host, so its cookies are
-    /// never sent to the share pages (people's uploads).
-    pub account_url: String,
-    /// `account_url`'s host (and port, if it has one), which requests for
-    /// the account pages arrive at.
-    pub account_host: String,
+    /// The web app, like `https://app.hasteclip.com`: signing in, the
+    /// account, plans (and later people's clips). Its own host, so its
+    /// cookies are never sent to the share pages (people's uploads).
+    pub app_url: String,
+    /// `app_url`'s host (and port, if it has one), which requests for the
+    /// web app arrive at.
+    pub app_host: String,
     /// Resend, for sign-in codes. Without it, codes are written to the log
     /// instead (for running locally).
     pub email: Option<Email>,
@@ -76,7 +76,7 @@ impl Config {
         let region = optional("S3_REGION").unwrap_or_else(|| "fsn1".into());
         let endpoint = optional("S3_ENDPOINT").unwrap_or_else(|| format!("https://{region}.your-objectstorage.com"));
         let retention_days = number("RETENTION_DAYS", 90)?;
-        let account_url = url("ACCOUNT_URL", "https://account.hasteclip.com")?;
+        let app_url = url("APP_URL", "https://app.hasteclip.com")?;
         Ok(Self {
             port: number("PORT", 8080)?,
             database_url: required("DATABASE_URL")?,
@@ -95,8 +95,8 @@ impl Config {
             },
             retention_days: (retention_days > 0).then_some(retention_days),
             report_webhook: optional("REPORT_WEBHOOK"),
-            account_host: host_of(&account_url)?,
-            account_url,
+            app_host: host_of(&app_url)?,
+            app_url,
             email: optional("RESEND_API_KEY").map(|resend_key| Email {
                 resend_key,
                 from: optional("EMAIL_FROM").unwrap_or_else(|| "HasteClip <sign-in@hasteclip.com>".into()),
@@ -124,7 +124,7 @@ fn oauth_app(name: &str) -> Result<Option<OauthApp>, String> {
     }
 }
 
-/// `https://account.hasteclip.com` → `account.hasteclip.com`;
+/// `https://app.hasteclip.com` → `app.hasteclip.com`;
 /// `http://127.0.0.1:8080` → `127.0.0.1:8080`.
 fn host_of(url: &str) -> Result<String, String> {
     let u = Url::parse(url).map_err(|e| e.to_string())?;
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn hosts_keep_their_port() {
-        assert_eq!(host_of("https://account.hasteclip.com").unwrap(), "account.hasteclip.com");
+        assert_eq!(host_of("https://app.hasteclip.com").unwrap(), "app.hasteclip.com");
         assert_eq!(host_of("http://127.0.0.1:8080").unwrap(), "127.0.0.1:8080");
     }
 }

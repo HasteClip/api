@@ -1,13 +1,13 @@
-//! Signing in, shared by the account pages (`account_pages.rs`) and the API.
+//! Signing in, shared by the web app (`web.rs`) and the API.
 //!
-//! There are no passwords. Someone signs in on the account site with a
+//! There are no passwords. Someone signs in on the web app with a
 //! six-digit code we email them (the same email has a link, which signs in
 //! only the browser that asked for it), or with Google or Discord, which
 //! sign in to the account with the same email address when they say it's
 //! verified. Either way the browser gets a session cookie.
 //!
 //! The app signs in through the browser (RFC 8252): it listens at
-//! `http://127.0.0.1:<port>/…` and opens `/authorize` on the account site
+//! `http://127.0.0.1:<port>/…` and opens `/authorize` on the web app
 //! with that address and a PKCE challenge. Once its person has signed in
 //! (and, if they were already, said yes to this computer), the site sends
 //! the browser back to the app's address with a one-time code. The app
@@ -68,9 +68,8 @@ pub fn challenge(verifier: &str) -> String {
 }
 
 /// Whether `uri` is an app's address on the person's own computer:
-/// `http://127.0.0.1:<port>/…`. Nothing else gets a code. (Not `[::1]`:
-/// the account pages' Content-Security-Policy can't allow it as a place
-/// forms go, and the app listens on 127.0.0.1.)
+/// `http://127.0.0.1:<port>/…`. Nothing else gets a code. (Only that: the
+/// desktop app listens on 127.0.0.1, so there's no need to allow more.)
 pub fn loopback(uri: &str) -> bool {
     let Ok(u) = Url::parse(uri) else { return false };
     u.scheme() == "http"
@@ -150,7 +149,7 @@ pub async fn send_code(
     )
     .await
     .map_err(|e| internal("codes", e))?;
-    let link = format!("{}/login/email?t={link_token}", app.config.account_url);
+    let link = format!("{}/login/email?t={link_token}", app.config.app_url);
     crate::email::send_code(app, email, &code, &link).await.map_err(|e| {
         tracing::error!("couldn't email a code: {e}");
         "We couldn't send the email just now. Try again in a minute.".to_owned()
@@ -158,7 +157,7 @@ pub async fn send_code(
 }
 
 /// Where someone signing in was going: an app waiting to be signed in,
-/// or a page on the account site.
+/// or a page in the web app.
 #[derive(Debug, Default)]
 pub struct After {
     pub request: Option<String>,
@@ -342,7 +341,7 @@ impl Provider {
     }
 
     fn callback(self, app: &App) -> String {
-        format!("{}/oauth/{}/callback", app.config.account_url, self.key())
+        format!("{}/oauth/{}/callback", app.config.app_url, self.key())
     }
 
     /// Where to send someone to sign in with it.

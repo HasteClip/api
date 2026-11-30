@@ -1,15 +1,14 @@
 //! HasteClip's API: share links for clips, at `clips.hasteclip.com` (the
-//! pages people open) and `api.hasteclip.com` (what the app talks to), and
-//! accounts, at `account.hasteclip.com` (signing in, plans). One server for
-//! all three; see `api.rs`, `pages.rs`, `account_api.rs` and
-//! `account_pages.rs`.
+//! pages people open) and `api.hasteclip.com` (what the desktop app talks
+//! to), and the web app, at `app.hasteclip.com` (signing in, the account,
+//! plans). One server for all three; see `api.rs`, `pages.rs`,
+//! `account_api.rs` and `web.rs`.
 //!
 //! `hasteclip-api` serves; `hasteclip-api <command>` is for dealing with
 //! reports (see `admin.rs`). Either way the database is brought up to date
 //! first (`migrations/`).
 
 mod account_api;
-mod account_pages;
 mod admin;
 mod api;
 mod auth;
@@ -27,6 +26,7 @@ mod status;
 mod storage;
 mod video;
 mod views;
+mod web;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -130,26 +130,31 @@ async fn run() -> Result<(), String> {
     let codes = limits::limit(Duration::from_secs(5), 20);
     limits::spawn_cleanup(vec![sign_ups.clone(), reports.clone(), calls.clone(), emails.clone(), codes.clone()]);
 
-    let account = Router::new()
-        .route("/", get(account_pages::home))
-        .route("/login", get(account_pages::login_page).post(account_pages::login).layer(limits::layer(&emails)))
-        .route("/login/code", get(account_pages::code_page).post(account_pages::code).layer(limits::layer(&codes)))
-        .route("/login/resend", post(account_pages::resend).layer(limits::layer(&emails)))
-        .route("/login/email", get(account_pages::email_link).layer(limits::layer(&codes)))
-        .route("/authorize", get(account_pages::authorize).layer(limits::layer(&calls)))
-        .route("/authorize/{id}", get(account_pages::confirm_page).post(account_pages::confirm))
-        .route("/done", get(account_pages::done))
-        .route("/oauth/{provider}", get(account_pages::oauth_start).layer(limits::layer(&calls)))
-        .route("/oauth/{provider}/callback", get(account_pages::oauth_back))
-        .route("/sign-out", post(account_pages::sign_out))
-        .route("/sessions/{id}/sign-out", post(account_pages::sign_out_session))
-        .route("/unlink/{provider}", post(account_pages::unlink))
-        .route("/plans", get(account_pages::plans_page))
-        .route("/thanks", get(account_pages::thanks))
-        .route("/billing/checkout", post(account_pages::checkout).layer(limits::layer(&calls)))
-        .route("/billing/manage", post(account_pages::manage).layer(limits::layer(&calls)))
-        .route("/delete", get(account_pages::delete_page).post(account_pages::delete))
-        .route("/static/{name}", get(pages::asset));
+    // The web app (app.hasteclip.com): its JSON, the steps that are the
+    // server's own, then its files (any other address is its page).
+    let web = Router::new()
+        .route("/api/config", get(web::config))
+        .route("/api/account", get(web::account))
+        .route("/api/account/delete", post(web::delete))
+        .route("/api/login", post(web::send_code).layer(limits::layer(&emails)))
+        .route("/api/login/code", post(web::check_code).layer(limits::layer(&codes)))
+        .route("/api/requests/{id}", get(web::request).layer(limits::layer(&calls)))
+        .route("/api/requests/{id}/allow", post(web::allow))
+        .route("/api/sign-out", post(web::sign_out))
+        .route("/api/sessions/{id}/sign-out", post(web::sign_out_session))
+        .route("/api/identities/{provider}/unlink", post(web::unlink))
+        .route("/api/billing/checkout", post(web::checkout).layer(limits::layer(&calls)))
+        .route("/api/billing/manage", post(web::manage).layer(limits::layer(&calls)))
+        .route("/api/{*rest}", axum::routing::any(web::no_such_api))
+        .route("/authorize", get(web::authorize).layer(limits::layer(&calls)))
+        .route("/login/email", get(web::email_link).layer(limits::layer(&codes)))
+        .route("/oauth/{provider}", get(web::oauth_start).layer(limits::layer(&calls)))
+        .route("/oauth/{provider}/callback", get(web::oauth_back))
+        .route("/static/{name}", get(pages::asset))
+        // Its own route, not just the fallback: `/_app` itself would be
+        // taken for a clip's page.
+        .route("/", get(web::files))
+        .fallback(web::files);
 
     let router = Router::new()
         .route("/v1/uploaders", post(api::sign_up).layer(limits::layer(&sign_ups)))
@@ -169,7 +174,7 @@ async fn run() -> Result<(), String> {
         )
         .route("/v1/auth/token", post(account_api::token).layer(limits::layer(&codes)))
         .route("/v1/billing/webhook", post(account_api::webhook))
-        .nest("/_account", account)
+        .nest("/_app", web)
         .route("/{id}/report", get(pages::report_form).post(pages::report).layer(limits::layer(&reports)))
         .route("/", get(pages::home))
         .route("/healthz", get(pages::health))
@@ -195,22 +200,21 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Requests to the account host go to the account pages (mounted at
-/// `/_account`); nothing else reaches them, so their cookies are only ever
-/// set and sent there.
+/// Requests to the web app's host go to the web app (mounted at `/_app`);
+/// nothing else reaches it, so its cookies are only ever set and sent there.
 async fn by_host(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-    let to_account = host.eq_ignore_ascii_case(&app.config.account_host);
+    let to_app = host.eq_ignore_ascii_case(&app.config.app_host);
     let path = req.uri().path();
-    if path == "/_account" || path.starts_with("/_account/") {
+    if path == "/_app" || path.starts_with("/_app/") {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if to_account {
+    if to_app {
         let moved = match (path, req.uri().query()) {
-            ("/", None) => "/_account".to_owned(),
-            ("/", Some(q)) => format!("/_account?{q}"),
-            (p, None) => format!("/_account{p}"),
-            (p, Some(q)) => format!("/_account{p}?{q}"),
+            ("/", None) => "/_app".to_owned(),
+            ("/", Some(q)) => format!("/_app?{q}"),
+            (p, None) => format!("/_app{p}"),
+            (p, Some(q)) => format!("/_app{p}?{q}"),
         };
         match moved.parse::<Uri>() {
             Ok(uri) => *req.uri_mut() = uri,
