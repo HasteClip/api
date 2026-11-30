@@ -87,13 +87,12 @@
   color: var(--text);
 }
 
-/* The stage: the picture, its colours blurred around it. */
+/* The stage: the picture fitted inside it, whole, its colours blurred
+   around it (`transport::stage`). */
 .stage {
   position: relative;
   flex: 1;
   min-height: 0;
-  display: grid;
-  place-items: center;
   overflow: hidden;
   background: var(--stage);
   cursor: pointer;
@@ -109,20 +108,21 @@
   pointer-events: none;
 }
 .stage video {
-  position: relative;
-  max-width: 100%;
-  max-height: 100%;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
-  filter: drop-shadow(0 18px 40px rgb(0 0 0 / 0.5));
+  filter: drop-shadow(0 10px 24px rgb(0 0 0 / 0.55));
 }
 .flash {
   position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
   width: 76px;
   height: 76px;
+  margin: auto;
   border-radius: 50%;
   background: rgb(0 0 0 / 0.5);
   color: #fff;
@@ -209,42 +209,58 @@
   accent-color: var(--text);
 }
 
-/* The timeline. */
+/* The timeline (`viewer.rs`, `transport.rs`): the ruler (26), the
+   filmstrip (56), 14 below; in 14 from the sides. */
 .timeline {
   position: relative;
   height: 96px;
   margin: 0 14px;
-  padding-bottom: 14px;
 }
 .ruler {
   position: relative;
   height: 26px;
 }
+.tick {
+  position: absolute;
+  bottom: 4px;
+  width: 1px;
+  height: 4px;
+  margin-left: -0.5px;
+  background: var(--text3);
+  opacity: 0.6;
+}
+.tick.minor {
+  height: 2px;
+  background: var(--line2);
+  opacity: 1;
+}
 .ruler-label {
   position: absolute;
-  top: 5px;
+  bottom: 13px;
   color: var(--text3);
   font-size: 11px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  transform: translateX(-50%);
   white-space: nowrap;
-}
-.ruler-label:first-child {
-  transform: none;
+  pointer-events: none;
 }
 .pin {
   position: absolute;
-  top: 3px;
+  top: 1px;
   z-index: 2;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 2px solid var(--base);
   border-radius: 50%;
   cursor: pointer;
   transform: translateX(-50%);
+  transition: transform var(--t-hover) var(--ease);
+}
+.pin:hover {
+  transform: translateX(-50%) scale(1.12);
 }
 .pin.kill {
   background: var(--text);
@@ -252,7 +268,7 @@
 }
 .pin.marker {
   background: var(--warn);
-  color: #1a1204;
+  color: rgb(42 30 6);
 }
 .lanes {
   position: relative;
@@ -264,6 +280,7 @@
   touch-action: none;
 }
 .strip {
+  display: block;
   width: 100%;
   height: 100%;
 }
@@ -275,82 +292,97 @@
   background: var(--after-head);
   pointer-events: none;
 }
+/* The playhead: its tab's top 6 px over the ruler's bottom, its point 4 px
+   into the filmstrip; the line from the ruler's bottom down. */
 .playhead {
   position: absolute;
-  top: 18px;
+  top: 20px;
   left: -1px;
   width: 2px;
-  height: 64px;
-  background: var(--text);
+  height: 62px;
   pointer-events: none;
+  will-change: transform;
 }
 .playhead::before {
   content: '';
   position: absolute;
-  top: -4px;
-  left: -5px;
-  width: 12px;
-  height: 8px;
-  border-radius: 3px;
+  top: 6px;
+  bottom: 0;
+  left: 0;
+  width: 2px;
   background: var(--text);
 }
+.playhead-tab {
+  position: absolute;
+  top: 0;
+  left: -5px;
+  fill: var(--text);
+}
+/* The picture at the pointer: 40 px over the filmstrip, its time under it. */
 .preview {
   position: absolute;
-  bottom: 100px;
-  z-index: 3;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  transform: translateX(-50%);
+  z-index: 4;
+  border-radius: 5px;
+  background: #000;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.5);
+  overflow: hidden;
   pointer-events: none;
 }
-.preview-pic {
-  width: 200px;
+.preview::after {
+  content: '';
+  position: absolute;
+  inset: 0;
   border-radius: 5px;
-  box-shadow:
-    0 0 0 2px #fff,
-    0 10px 30px rgb(0 0 0 / 0.5);
+  box-shadow: inset 0 0 0 1.5px #fff;
+}
+.preview canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .preview-time {
-  padding: 2px 7px;
-  border-radius: var(--r-pill);
-  background: rgb(0 0 0 / 0.75);
+  position: absolute;
+  z-index: 4;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.72);
   color: #fff;
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
-/* Fullscreen: the controls over the picture, going with the mouse. */
+/* Fullscreen: the controls over the picture, always in the dark style,
+   going with the mouse. */
 .player.full .player-head {
   display: none;
 }
 .player.full .controls {
+  --text: #ececee;
+  --text2: #a2a4ab;
+  --text3: #8a8d95;
+  --line2: rgb(255 255 255 / 0.16);
+  --base: #17181b;
+  --raise2: rgb(255 255 255 / 0.08);
+  --control: #2a2b30;
+  --control-h: #34353b;
+  --sel: rgb(255 255 255 / 0.1);
+  --seg-on: #3b3c43;
+  --primary: #f2f2f3;
+  --primary-fg: #141518;
+  --warn: #f2b544;
+  --after-head: rgb(10 11 14 / 0.45);
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
   padding-top: 40px;
   background: linear-gradient(transparent, rgb(0 0 0 / 0.8));
-  color: #ececee;
+  color: var(--text);
   transition: opacity var(--t-in) var(--ease);
-}
-.player.full .lanes {
-  background: rgb(255 255 255 / 0.08);
-}
-.player.full .unplayed {
-  background: rgb(10 11 14 / 0.45);
-}
-.player.full .play {
-  background: #f2f2f3;
-  color: #141518;
-}
-.player.full .playhead,
-.player.full .playhead::before {
-  background: #ececee;
-}
-.player.full .btn.ghost {
-  color: #c8c9ce;
 }
 .player.full.idle {
   cursor: none;

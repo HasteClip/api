@@ -37,7 +37,6 @@ import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Menu, spotUnder, useMenu, type MenuEntry } from '../ui/Menu'
 import { useToast } from '../ui/Toast'
-import { filmstrip, type Frame } from './filmstrip'
 import { Timeline } from './Timeline'
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
@@ -117,7 +116,6 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
   const [full, setFull] = useState(false)
   const [idle, setIdle] = useState(false)
   const [flash, setFlash] = useState<{ play: boolean; n: number } | null>(null)
-  const [frames, setFrames] = useState<Frame[]>([])
   const [keysOpen, setKeysOpen] = useState(false)
   const menu = useMenu()
   const [entries, setEntries] = useState<MenuEntry[]>([])
@@ -145,20 +143,6 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     (c: CloudClip) => navigate(`/clips/${encodeURIComponent(c.id)}${query({ in: from.kind === 'all' ? null : filterPath(from) })}`, { replace: true }),
     [from],
   )
-
-  // The filmstrip, once the clip's own picture is on its way.
-  useEffect(() => {
-    const stop = new AbortController()
-    setFrames([])
-    const count = Math.max(6, Math.min(24, Math.round(clip.duration_ms / 4000)))
-    const t = window.setTimeout(() => {
-      void filmstrip(clipUrl(clip.id, 'video'), clip.duration_ms / 1000, count, 56, stop.signal, (f) => setFrames((fs) => [...fs, f]))
-    }, 600)
-    return () => {
-      window.clearTimeout(t)
-      stop.abort()
-    }
-  }, [clip.id, clip.duration_ms])
 
   // The time, smoothly while it plays.
   useEffect(() => {
@@ -258,6 +242,28 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     if (to) open(to)
     else navigate(back)
   }, [next, prev, actions, clip.id, open, back])
+
+  // Scrolling over the picture or the controls scrubs, as in the app: a
+  // timeline's width of scrolling goes through the whole clip, down or left
+  // going forward. It pauses meanwhile, and plays on after if it was.
+  const scrolling = useRef<{ was: boolean; timer: number } | null>(null)
+  const onWheel = (e: React.WheelEvent) => {
+    const v = video.current
+    if (!v) return
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (root.current?.clientHeight ?? 800) : 1
+    const px = (e.deltaX + e.deltaY) * unit
+    if (!px) return
+    const across = Math.max(200, (root.current?.clientWidth ?? 1000) - 28)
+    scrolling.current ??= { was: !v.paused, timer: 0 }
+    window.clearTimeout(scrolling.current.timer)
+    v.pause()
+    seek(v.currentTime + (px / across) * (Number.isFinite(v.duration) ? v.duration : length))
+    scrolling.current.timer = window.setTimeout(() => {
+      const was = scrolling.current?.was
+      scrolling.current = null
+      if (was) void video.current?.play().catch(() => {})
+    }, 250)
+  }
 
   const switchQuality = () => {
     const v = video.current
@@ -449,7 +455,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
         </div>
       </header>
 
-      <div className="stage" onClick={toggle} onDoubleClick={toggleFull}>
+      <div className="stage" onClick={toggle} onDoubleClick={toggleFull} onWheel={onWheel}>
         {clip.has_thumb && <img className="stage-glow" src={clipUrl(clip.id, 'thumb')} alt="" />}
         <video
           ref={video}
@@ -478,10 +484,6 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
           }}
           onEnded={() => setPlaying(false)}
           onSeeked={(e) => setTime(e.currentTarget.currentTime)}
-          onWheel={(e) => {
-            const v = video.current
-            if (v) seek(v.currentTime + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / 40)
-          }}
         />
         {flash && (
           <span key={flash.n} className="flash" aria-hidden>
@@ -502,7 +504,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
         )}
       </div>
 
-      <div className="controls">
+      <div className="controls" onWheel={onWheel}>
         <div className="transport">
           <span className="timecode tnum">
             {timecode(time)} <span className="muted">/ {timecode(length)}</span>
@@ -555,8 +557,9 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
         <Timeline
           length={length}
           time={time}
-          frames={frames}
           pins={pins}
+          src={clipUrl(clip.id, 'video')}
+          aspect={clip.width > 0 && clip.height > 0 ? clip.width / clip.height : 16 / 9}
           onSeek={seek}
           onScrub={(holding) => {
             const v = video.current

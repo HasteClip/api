@@ -1,21 +1,18 @@
 // The timeline's filmstrip, made in the browser: a second, silent copy of
-// the video is stepped through, and a small picture kept at each step. Seeking
-// asks the server for only the bytes it needs, so it's quick for a clip.
+// the video is stepped through, and a small picture kept at each time asked
+// for. Seeking asks the server for only the bytes it needs, so it's quick.
 
-export type Frame = { t: number; pic: HTMLCanvasElement }
-
-/** Pictures of `count` moments through `src` (`length` seconds long),
- *  `height` px tall, each handed over as it's ready. Stops when `signal`
+/** The pictures at `times` in `src`, `height` px tall, each handed over
+ *  with its place in `times` as soon as it's ready. Stops when `signal`
  *  does. */
 export async function filmstrip(
   src: string,
-  length: number,
-  count: number,
+  times: number[],
   height: number,
   signal: AbortSignal,
-  onFrame: (f: Frame) => void,
+  onFrame: (i: number, pic: HTMLCanvasElement) => void,
 ): Promise<void> {
-  if (!(length > 0) || count < 1) return
+  if (!times.length) return
   const video = document.createElement('video')
   video.muted = true
   video.playsInline = true
@@ -44,17 +41,17 @@ export async function filmstrip(
   try {
     if (video.readyState < 1) await once('loadedmetadata')
     const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 16 / 9
-    const width = Math.round(height * aspect)
-    for (let i = 0; i < count && !signal.aborted; i++) {
-      const t = Math.min(length - 0.05, ((i + 0.5) * length) / count)
-      video.currentTime = t
+    const h = Math.round(height * devicePixelRatio)
+    const w = Math.round(h * aspect)
+    for (let i = 0; i < times.length && !signal.aborted; i++) {
+      video.currentTime = Math.min(Math.max(times[i], 0), Math.max(0, video.duration - 0.05))
       await once('seeked')
       if (signal.aborted) break
       const pic = document.createElement('canvas')
-      pic.width = width * devicePixelRatio
-      pic.height = height * devicePixelRatio
-      pic.getContext('2d')?.drawImage(video, 0, 0, pic.width, pic.height)
-      onFrame({ t, pic })
+      pic.width = w
+      pic.height = h
+      pic.getContext('2d')?.drawImage(video, 0, 0, w, h)
+      onFrame(i, pic)
     }
   } catch {
     // No filmstrip, then: the timeline works without it.
