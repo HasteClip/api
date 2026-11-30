@@ -1,0 +1,751 @@
+//! Cloud storage, for accounts with a plan: the app uploads clips (each
+//! encrypted with a key of its own, see `crypt.rs`) to free up room on the
+//! computer, and they come back from here to any computer it signs in on.
+//!
+//! What the app calls (its token, as `account_api.rs`):
+//!
+//! - `GET /v1/cloud`: room used and left, and whether it can upload now.
+//! - `GET /v1/cloud/clips`: every clip, Recently deleted too.
+//! - `POST /v1/cloud/clips`: start uploading one (its key, its details, the
+//!   sizes of its files): links to upload them, straight to the bucket.
+//!   `replaces` names the clip it's a new version of (an edit).
+//! - `POST /v1/cloud/clips/{id}/complete`: they're uploaded.
+//! - `GET /v1/cloud/clips/{id}/download`: its key, its details, and links to
+//!   download its files (the app decrypts them).
+//! - `GET /v1/cloud/clips/{id}/thumb`: its picture, decrypted.
+//! - `PATCH /v1/cloud/clips/{id}`: new details (renamed, moved).
+//! - `DELETE /v1/cloud/clips/{id}`: into Recently deleted (`?now=1`: gone
+//!   for good). `POST /v1/cloud/clips/{id}/restore` takes it back out.
+//! - `POST /v1/cloud/clips/{id}/link`: a share link for it, at once: it plays
+//!   the web copy that's already uploaded, decrypted as it goes out.
+//!
+//! Recently deleted keeps clips 30 days. When a plan ends, its clips stay 90
+//! days, to download or keep with a new plan; nothing new uploads meanwhile.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::account_api::Signed;
+use crate::api::ApiError;
+use crate::db::accounts::Account;
+use crate::db::cloud::{self as db, CloudClip, NewCloudClip};
+use crate::storage::{self, UPLOAD_LINK_LIFE};
+use crate::{App, billing, crypt, ids};
+
+const ENCRYPTED: &str = "application/octet-stream";
+/// Most a clip's details (as JSON) may be.
+const MAX_META: usize = 64 * 1024;
+const MAX_THUMB: i64 = 5 * 1024 * 1024;
+const MAX_DURATION_MS: i32 = 24 * 60 * 60 * 1000;
+
+fn master(app: &App) -> Result<&[u8; 32], ApiError> {
+    app.config.master_key.as_ref().ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Cloud storage isn't here yet."))
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "That clip isn't in your cloud storage.")
+}
+
+/// The account's clip `id`; anyone else's is as good as not there.
+async fn own(app: &App, account: &Account, id: &str) -> Result<CloudClip, ApiError> {
+    db::get(&app.db, id).await?.filter(|c| c.account_id == account.id).ok_or_else(not_found)
+}
+
+fn key_of(app: &App, clip: &CloudClip) -> Result<[u8; 32], ApiError> {
+    crypt::unwrap(master(app)?, &clip.wrapped_key)
+        .ok_or_else(|| ApiError::internal("cloud", format!("{}'s key doesn't unwrap", clip.id)))
+}
+
+fn rfc3339(t: Option<OffsetDateTime>) -> Option<String> {
+    t.and_then(|t| t.format(&Rfc3339).ok())
+}
+
+/// How much room the account has, and whether it can upload now (a plan
+/// it has now: not one that's ended).
+struct Room {
+    used: i64,
+    quota: i64,
+    writable: bool,
+    /// After a plan ends: when its clips go.
+    kept_until: Option<OffsetDateTime>,
+}
+
+async fn room(app: &App, account: &Account) -> Result<Room, ApiError> {
+    let used = db::used(&app.db, account.id).await?;
+    let plan = account.plan().and_then(billing::plan);
+    let kept_until = match (plan, account.plan_ended_at) {
+        (None, Some(ended)) => Some(ended + time::Duration::days(i64::from(db::KEPT_AFTER_PLAN_DAYS))),
+        _ => None,
+    };
+    Ok(Room { used, quota: plan.map_or(0, |p| p.storage), writable: plan.is_some(), kept_until })
+}
+
+#[derive(Serialize)]
+pub struct Storage {
+    used: i64,
+    quota: i64,
+    writable: bool,
+    kept_until: Option<String>,
+}
+
+pub async fn storage(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Storage>, ApiError> {
+    master(&app)?;
+    let r = room(&app, &signed.account).await?;
+    Ok(Json(Storage { used: r.used, quota: r.quota, writable: r.writable, kept_until: rfc3339(r.kept_until) }))
+}
+
+/// A clip's details, as the app sends them (JSON of its own) and as they're
+/// kept (sealed). The server reads only `title` and `game`, for the list and
+/// a share link's page.
+#[derive(Deserialize)]
+struct Named {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    game: Option<String>,
+}
+
+fn names(meta: &serde_json::Value) -> Named {
+    serde_json::from_value(meta.clone()).unwrap_or(Named { title: String::new(), game: None })
+}
+
+fn open_meta(key: &[u8; 32], clip: &CloudClip) -> serde_json::Value {
+    crypt::open(key, &clip.meta).and_then(|m| serde_json::from_slice(&m).ok()).unwrap_or(serde_json::Value::Null)
+}
+
+#[derive(Serialize)]
+pub struct Listed {
+    id: String,
+    /// `uploading` or `ready`.
+    state: String,
+    title: String,
+    game: Option<String>,
+    recorded_at: Option<String>,
+    duration_ms: i32,
+    width: i32,
+    height: i32,
+    /// Bytes it counts against the storage.
+    size: i64,
+    has_original: bool,
+    /// In Recently deleted since then.
+    deleted_at: Option<String>,
+    /// Its share link, if it has one.
+    link: Option<String>,
+}
+
+pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Vec<Listed>>, ApiError> {
+    let master = *master(&app)?;
+    let clips = db::of_account(&app.db, signed.account.id).await?;
+    let mut out = Vec::with_capacity(clips.len());
+    for c in clips {
+        let meta = crypt::unwrap(&master, &c.wrapped_key).map(|k| open_meta(&k, &c)).unwrap_or_default();
+        let n = names(&meta);
+        let link = db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id));
+        out.push(Listed {
+            state: c.state.clone(),
+            title: n.title,
+            game: n.game,
+            recorded_at: rfc3339(Some(c.recorded_at)),
+            duration_ms: c.duration_ms,
+            width: c.width,
+            height: c.height,
+            size: c.counted(),
+            has_original: c.assets_key.is_some(),
+            deleted_at: rfc3339(c.deleted_at),
+            link,
+            id: c.id,
+        });
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct NewClip {
+    /// The clip's key: 32 bytes, base64.
+    key: String,
+    /// Its details (JSON of the app's own): sealed with its key here.
+    meta: serde_json::Value,
+    recorded_at: String,
+    duration_ms: i32,
+    width: i32,
+    height: i32,
+    fps: Option<f32>,
+    /// The plain sizes of its files: the clip, its web copy, its picture, its
+    /// edit folder (a zip).
+    video_size: i64,
+    web_size: Option<i64>,
+    thumb_size: Option<i64>,
+    assets_size: Option<i64>,
+    /// The clip this is a new version of.
+    replaces: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Parts {
+    /// The encrypted file's size: what's uploaded.
+    size: u64,
+    /// Every part is this big, but the last (the rest).
+    part_size: u64,
+    parts: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Put {
+    size: u64,
+    url: String,
+}
+
+#[derive(Serialize)]
+pub struct Uploading {
+    id: String,
+    video: Parts,
+    web: Option<Parts>,
+    thumb: Option<Put>,
+    assets: Option<Parts>,
+    expires_in: u64,
+}
+
+pub async fn create(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Json(n): Json<NewClip>,
+) -> Result<(StatusCode, Json<Uploading>), ApiError> {
+    let master = *master(&app)?;
+    let account = &signed.account;
+    let bad = |m: &str| ApiError::new(StatusCode::BAD_REQUEST, m);
+    let key: [u8; 32] = STANDARD
+        .decode(&n.key)
+        .ok()
+        .and_then(|k| k.try_into().ok())
+        .ok_or_else(|| bad("The clip's key isn't right."))?;
+    let meta = serde_json::to_vec(&n.meta).map_err(|_| bad("The clip's details aren't right."))?;
+    if meta.len() > MAX_META {
+        return Err(bad("The clip's details are too long."));
+    }
+    let recorded_at =
+        OffsetDateTime::parse(&n.recorded_at, &Rfc3339).map_err(|_| bad("When it was recorded isn't right."))?;
+    let positive = |s: Option<i64>| s.is_none_or(|s| s > 0);
+    if n.video_size < 1 || !positive(n.web_size) || !positive(n.thumb_size) || !positive(n.assets_size) {
+        return Err(bad("A file of the clip is empty."));
+    }
+    if n.thumb_size.is_some_and(|t| t > MAX_THUMB) {
+        return Err(bad("The clip's picture is too big."));
+    }
+    if !(1..=MAX_DURATION_MS).contains(&n.duration_ms)
+        || !(1..=16_384).contains(&n.width)
+        || !(1..=16_384).contains(&n.height)
+    {
+        return Err(bad("The clip's length or size isn't right."));
+    }
+    let r = room(&app, account).await?;
+    if !r.writable {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Cloud storage needs a plan."));
+    }
+    let replaced = match &n.replaces {
+        Some(id) => Some(own(&app, account, id).await?),
+        None => None,
+    };
+    let freed = replaced.as_ref().map_or(0, CloudClip::counted);
+    let adds = n.video_size + n.assets_size.unwrap_or(0);
+    if r.used - freed + adds > r.quota {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Your cloud storage is full. Free some up, or take a bigger plan.",
+        ));
+    }
+
+    let id = ids::token().trim_start_matches("hct_")[..16].to_owned();
+    let path = |name: &str| format!("cloud/{}/{id}/{name}", account.id);
+    let mut uploads = HashMap::new();
+    let mut multipart = async |name: &str, plain: i64| -> Result<(String, Parts), ApiError> {
+        let key = path(name);
+        let upload = app.storage.start_upload_as(&key, ENCRYPTED).await.map_err(|e| ApiError::internal("bucket", e))?;
+        let size = crypt::encrypted_len(plain as u64);
+        let parts = app.storage.part_links(&key, &upload, size).into_iter().map(String::from).collect();
+        uploads.insert(name.to_owned(), upload);
+        Ok((key, Parts { size, part_size: storage::part_sizes(size)[0], parts }))
+    };
+    let (video_key, video) = multipart("video", n.video_size).await?;
+    let web = match n.web_size {
+        Some(s) => Some(multipart("web", s).await?),
+        None => None,
+    };
+    let assets = match n.assets_size {
+        Some(s) => Some(multipart("assets", s).await?),
+        None => None,
+    };
+    let thumb = n.thumb_size.map(|s| {
+        let size = crypt::encrypted_len(s as u64);
+        (path("thumb"), Put { size, url: app.storage.put_link(&path("thumb"), ENCRYPTED, size).into() })
+    });
+    db::add(
+        &app.db,
+        &NewCloudClip {
+            id: &id,
+            account_id: account.id,
+            wrapped_key: &crypt::wrap(&master, &key),
+            meta: &crypt::seal(&key, &meta),
+            video_key: &video_key,
+            video_size: n.video_size,
+            web_key: web.as_ref().map(|w| w.0.as_str()),
+            web_size: n.web_size,
+            thumb_key: thumb.as_ref().map(|t| t.0.as_str()),
+            thumb_size: n.thumb_size,
+            assets_key: assets.as_ref().map(|a| a.0.as_str()),
+            assets_size: n.assets_size,
+            uploads: &uploads,
+            duration_ms: n.duration_ms,
+            width: n.width,
+            height: n.height,
+            fps: n.fps,
+            recorded_at,
+            replaces: replaced.as_ref().map(|c| c.id.as_str()),
+        },
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Uploading {
+            id,
+            video,
+            web: web.map(|w| w.1),
+            thumb: thumb.map(|t| t.1),
+            assets: assets.map(|a| a.1),
+            expires_in: UPLOAD_LINK_LIFE.as_secs(),
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Done {
+    /// Each multipart file's parts' ETags, in order, by file: `video`, `web`,
+    /// `assets`.
+    etags: HashMap<String, Vec<String>>,
+}
+
+pub async fn complete(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+    Json(d): Json<Done>,
+) -> Result<Json<Listed>, ApiError> {
+    master(&app)?;
+    let clip = own(&app, &signed.account, &id).await?;
+    if !clip.is_ready() {
+        let files = [
+            ("video", Some((&clip.video_key, clip.video_size))),
+            ("web", clip.web_key.as_ref().zip(clip.web_size)),
+            ("assets", clip.assets_key.as_ref().zip(clip.assets_size)),
+        ];
+        for (name, file) in files {
+            let Some((key, plain)) = file else { continue };
+            let Some(upload) = clip.uploads.get(name) else { continue };
+            let etags = d.etags.get(name).map(Vec::as_slice).unwrap_or_default();
+            let size = crypt::encrypted_len(plain as u64);
+            if etags.len() != storage::part_sizes(size).len() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("Not every part of the {name} was uploaded."),
+                ));
+            }
+            app.storage
+                .finish_upload(key, upload, etags)
+                .await
+                .map_err(|e| ApiError::new(StatusCode::CONFLICT, format!("The upload isn't complete ({e}).")))?;
+        }
+        // Every file all there, and the clip's one of ours.
+        for (key, plain) in [
+            Some((&clip.video_key, clip.video_size)),
+            clip.web_key.as_ref().zip(clip.web_size),
+            clip.thumb_key.as_ref().zip(clip.thumb_size),
+            clip.assets_key.as_ref().zip(clip.assets_size),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let stored = app.storage.size(key).await.map_err(|e| ApiError::internal("bucket", e))?;
+            if stored != Some(crypt::encrypted_len(plain as u64)) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "A file of the clip didn't arrive whole. Upload it again.",
+                ));
+            }
+        }
+        let head =
+            app.storage.read(&clip.video_key, 0, crypt::HEADER).await.map_err(|e| ApiError::internal("bucket", e))?;
+        if crypt::read_header(&head).is_none() {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The clip didn't arrive encrypted. Upload it again.",
+            ));
+        }
+        db::mark_ready(&app.db, &clip.id).await?;
+        // A new version: its link moves over, and the old one goes.
+        if let Some(old) = &clip.replaces
+            && let Some(old) = db::get(&app.db, old).await?
+            && old.account_id == clip.account_id
+        {
+            db::move_link(&app.db, &old.id, &clip).await?;
+            purge(&app, &old).await.map_err(|e| ApiError::internal("replace", e))?;
+        }
+        tracing::info!(clip = clip.id, account = clip.account_id, size = clip.counted(), "uploaded to the cloud");
+    }
+    let clip = own(&app, &signed.account, &id).await?;
+    Ok(Json(listed(&app, &clip).await?))
+}
+
+async fn listed(app: &App, c: &CloudClip) -> Result<Listed, ApiError> {
+    let meta = open_meta(&key_of(app, c)?, c);
+    let n = names(&meta);
+    Ok(Listed {
+        id: c.id.clone(),
+        state: c.state.clone(),
+        title: n.title,
+        game: n.game,
+        recorded_at: rfc3339(Some(c.recorded_at)),
+        duration_ms: c.duration_ms,
+        width: c.width,
+        height: c.height,
+        size: c.counted(),
+        has_original: c.assets_key.is_some(),
+        deleted_at: rfc3339(c.deleted_at),
+        link: db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id)),
+    })
+}
+
+#[derive(Serialize)]
+pub struct File {
+    url: String,
+    /// Its plain size, once decrypted.
+    size: i64,
+}
+
+#[derive(Serialize)]
+pub struct Download {
+    key: String,
+    meta: serde_json::Value,
+    video: File,
+    assets: Option<File>,
+}
+
+pub async fn download(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> Result<Json<Download>, ApiError> {
+    let clip = own(&app, &signed.account, &id).await?;
+    if !clip.is_ready() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "It's still uploading."));
+    }
+    let key = key_of(&app, &clip)?;
+    let file = |k: &str, size: i64| File { url: app.storage.download_link(k).into(), size };
+    Ok(Json(Download {
+        meta: open_meta(&key, &clip),
+        key: STANDARD.encode(key),
+        video: file(&clip.video_key, clip.video_size),
+        assets: clip.assets_key.as_deref().zip(clip.assets_size).map(|(k, s)| file(k, s)),
+    }))
+}
+
+/// A clip's picture, decrypted, for its owner.
+pub async fn thumb(State(app): State<Arc<App>>, signed: Signed, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let clip = own(&app, &signed.account, &id).await?;
+    let picture = decrypted_thumb(&app, &clip).await?.ok_or_else(not_found)?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], picture)
+        .into_response())
+}
+
+/// A clip's picture, decrypted (small: read whole).
+pub async fn decrypted_thumb(app: &App, clip: &CloudClip) -> Result<Option<Vec<u8>>, ApiError> {
+    let (Some(k), Some(size)) = (&clip.thumb_key, clip.thumb_size) else { return Ok(None) };
+    let data =
+        app.storage.read(k, 0, crypt::encrypted_len(size as u64)).await.map_err(|e| ApiError::internal("bucket", e))?;
+    let prefix = crypt::read_header(&data).ok_or_else(|| ApiError::internal("cloud", "a picture without a header"))?;
+    let key = key_of(app, clip)?;
+    crypt::decrypt_chunks(&key, &prefix, 0, size as u64, &data[crypt::HEADER as usize..])
+        .map(Some)
+        .ok_or_else(|| ApiError::internal("cloud", format!("{}'s picture doesn't decrypt", clip.id)))
+}
+
+#[derive(Deserialize)]
+pub struct Rename {
+    meta: serde_json::Value,
+}
+
+pub async fn rename(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+    Json(r): Json<Rename>,
+) -> Result<StatusCode, ApiError> {
+    let clip = own(&app, &signed.account, &id).await?;
+    let meta = serde_json::to_vec(&r.meta).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Bad details."))?;
+    if meta.len() > MAX_META {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "The clip's details are too long."));
+    }
+    db::set_meta(&app.db, &clip.id, &crypt::seal(&key_of(&app, &clip)?, &meta)).await?;
+    // Its link's page says the new name too.
+    if let Some(link) = db::link_of(&app.db, &clip.id).await? {
+        let n = names(&r.meta);
+        crate::db::set_names(&app.db, &link, if n.title.is_empty() { "Clip" } else { &n.title }, n.game.as_deref())
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct DeleteQuery {
+    now: Option<String>,
+}
+
+pub async fn delete(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+    Query(q): Query<DeleteQuery>,
+) -> Result<StatusCode, ApiError> {
+    let clip = own(&app, &signed.account, &id).await?;
+    if q.now.is_some() || !clip.is_ready() {
+        purge(&app, &clip).await.map_err(|e| ApiError::internal("delete", e))?;
+    } else {
+        db::set_deleted(&app.db, &clip.id, true).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn restore(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let clip = own(&app, &signed.account, &id).await?;
+    if clip.deleted_at.is_some() {
+        let r = room(&app, &signed.account).await?;
+        if r.used + clip.counted() > r.quota && r.writable {
+            return Err(ApiError::new(StatusCode::CONFLICT, "There isn't room for it in your cloud storage."));
+        }
+        db::set_deleted(&app.db, &clip.id, false).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+pub struct Linked {
+    id: String,
+    url: String,
+}
+
+/// A share link for a cloud clip: there at once, nothing to upload.
+pub async fn link(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> Result<Json<Linked>, ApiError> {
+    let clip = own(&app, &signed.account, &id).await?;
+    if !clip.is_ready() || clip.deleted_at.is_some() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "It isn't in your cloud storage now."));
+    }
+    if let Some(existing) = db::link_of(&app.db, &clip.id).await? {
+        return Ok(Json(Linked { url: app.link(&existing), id: existing }));
+    }
+    let uploader =
+        signed.session.uploader_id.ok_or_else(|| ApiError::internal("link", "a session without an uploader"))?;
+    let n = names(&open_meta(&key_of(&app, &clip)?, &clip));
+    let link_id = ids::clip_id();
+    db::add_link(
+        &app.db,
+        &db::NewLink {
+            id: &link_id,
+            uploader_id: uploader,
+            cloud_clip_id: &clip.id,
+            title: if n.title.is_empty() { "Clip" } else { &n.title },
+            game: n.game.as_deref(),
+            video_key: clip.web_key.as_deref().unwrap_or(&clip.video_key),
+            size: clip.web_size.unwrap_or(clip.video_size),
+            duration_ms: clip.duration_ms,
+            width: clip.width,
+            height: clip.height,
+            fps: clip.fps,
+        },
+    )
+    .await?;
+    Ok(Json(Linked { url: app.link(&link_id), id: link_id }))
+}
+
+/// Delete a cloud clip for good: its files (and uploads), its key with it
+/// (so even a copy of a file somewhere can't be read), its link.
+pub async fn purge(app: &App, clip: &CloudClip) -> Result<(), String> {
+    for (name, upload) in clip.uploads.iter() {
+        let key = match name.as_str() {
+            "video" => &clip.video_key,
+            "web" => clip.web_key.as_ref().unwrap_or(&clip.video_key),
+            _ => clip.assets_key.as_ref().unwrap_or(&clip.video_key),
+        };
+        app.storage.abort_upload(key, upload).await?;
+    }
+    for key in [Some(&clip.video_key), clip.web_key.as_ref(), clip.thumb_key.as_ref(), clip.assets_key.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        app.storage.delete(key).await?;
+    }
+    db::remove(&app.db, &clip.id).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// Playing a cloud clip's share link: decrypted on the way out.
+
+/// One `bytes=` range of a file of `len` bytes: `(from, to)`, inclusive.
+/// `None` when it's past the end (or isn't one this answers).
+pub fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (from, to) = match (a.trim(), b.trim()) {
+        ("", n) => {
+            let n: u64 = n.parse().ok()?;
+            (len.saturating_sub(n), len - 1)
+        }
+        (a, "") => (a.parse().ok()?, len - 1),
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(len - 1)),
+    };
+    (from <= to && from < len).then_some((from, to))
+}
+
+/// The cloud clip's web copy (or, `original`, the clip itself), decrypted,
+/// the part `headers` asks for, as it comes from the bucket.
+pub async fn play(app: &App, clip: &CloudClip, original: bool, headers: &HeaderMap) -> Response {
+    let (key_name, plain) = match (&clip.web_key, clip.web_size) {
+        (Some(k), Some(s)) if !original => (k.clone(), s as u64),
+        _ => (clip.video_key.clone(), clip.video_size as u64),
+    };
+    let Ok(key) = key_of(app, clip) else { return StatusCode::BAD_GATEWAY.into_response() };
+    let asked = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (from, to) = match asked.map(|r| byte_range(r, plain)) {
+        None => (0, plain - 1),
+        Some(Some(r)) => r,
+        Some(None) => {
+            let mut res = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{plain}")) {
+                res.headers_mut().insert(header::CONTENT_RANGE, v);
+            }
+            return res;
+        }
+    };
+    let head = match app.storage.read(&key_name, 0, crypt::HEADER).await {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::warn!("couldn't read {key_name}: {e}");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    let Some(prefix) = crypt::read_header(&head) else { return StatusCode::BAD_GATEWAY.into_response() };
+    let (first, last) = crypt::chunk_span(from, to);
+    let (cf, ct) = crypt::cipher_span(first, last);
+    let ct = ct.min(crypt::encrypted_len(plain) - 1);
+    let res = match app.storage.fetch(&key_name, Some(format!("bytes={cf}-{ct}").as_bytes()), None).await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::warn!("couldn't fetch {key_name}: {}", r.status());
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        Err(e) => {
+            tracing::warn!("couldn't fetch {key_name}: {e}");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+
+    // Chunk by chunk: decrypted, then cut to what was asked for.
+    struct Run {
+        bytes: futures_util::stream::BoxStream<'static, Result<axum::body::Bytes, reqwest::Error>>,
+        buf: Vec<u8>,
+        chunk: u64,
+        last: u64,
+        from: u64,
+        to: u64,
+        key: [u8; 32],
+        prefix: [u8; 8],
+        plain: u64,
+    }
+    let run =
+        Run { bytes: res.bytes_stream().boxed(), buf: Vec::new(), chunk: first, last, from, to, key, prefix, plain };
+    let body = futures_util::stream::unfold(run, |mut r| async move {
+        if r.chunk > r.last {
+            return None;
+        }
+        let whole = (crypt::CHUNK + crypt::TAG) as usize;
+        let this = if r.chunk == crypt::chunks(r.plain) - 1 {
+            (r.plain - r.chunk * crypt::CHUNK) as usize + crypt::TAG as usize
+        } else {
+            whole
+        };
+        while r.buf.len() < this {
+            match r.bytes.next().await {
+                Some(Ok(b)) => r.buf.extend_from_slice(&b),
+                Some(Err(e)) => return Some((Err(std::io::Error::other(e)), r)),
+                None => return Some((Err(std::io::Error::other("the file ended early")), r)),
+            }
+        }
+        let sealed: Vec<u8> = r.buf.drain(..this).collect();
+        let Some(mut plain) = crypt::decrypt_chunks(&r.key, &r.prefix, r.chunk, r.plain, &sealed) else {
+            return Some((Err(std::io::Error::other("a chunk didn't decrypt")), r));
+        };
+        let start = r.chunk * crypt::CHUNK;
+        let end = start + plain.len() as u64 - 1;
+        let keep_to = (r.to.min(end) - start) as usize;
+        plain.truncate(keep_to + 1);
+        if r.from > start {
+            plain.drain(..(r.from - start) as usize);
+        }
+        r.chunk += 1;
+        Some((Ok(axum::body::Bytes::from(plain)), r))
+    });
+
+    let mut out = Response::new(Body::from_stream(body));
+    *out.status_mut() = if asked.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+    let h = out.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(to - from + 1));
+    if asked.is_some()
+        && let Ok(v) = HeaderValue::from_str(&format!("bytes {from}-{to}/{plain}"))
+    {
+        h.insert(header::CONTENT_RANGE, v);
+    }
+    // Cloudflare keeps none of it: a link stopped stops at once.
+    h.insert("cdn-cache-control", HeaderValue::from_static("no-store"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_read_as_browsers_send_them() {
+        assert_eq!(byte_range("bytes=0-", 1000), Some((0, 999)));
+        assert_eq!(byte_range("bytes=0-1", 1000), Some((0, 1)));
+        assert_eq!(byte_range("bytes=500-2000", 1000), Some((500, 999)));
+        assert_eq!(byte_range("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(byte_range("bytes=-5000", 1000), Some((0, 999)));
+        for bad in ["bytes=1000-", "bytes=5-1", "bytes=0-1,5-6", "items=0-1", "bytes=x-"] {
+            assert_eq!(byte_range(bad, 1000), None, "{bad}");
+        }
+        assert_eq!(byte_range("bytes=0-", 0), None);
+    }
+}

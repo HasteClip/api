@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 pub mod accounts;
+pub mod cloud;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Clip {
@@ -27,6 +28,8 @@ pub struct Clip {
     /// Goes up each time the clip is replaced by a new version.
     pub version: i32,
     pub last_viewed_at: Option<OffsetDateTime>,
+    /// A cloud clip's link: it plays that clip's files (see `cloud.rs`).
+    pub cloud_clip_id: Option<String>,
 }
 
 impl Clip {
@@ -59,7 +62,7 @@ macro_rules! clips {
     ($rest:literal) => {
         concat!(
             "select id, uploader_id, state, video_key, thumb_key, upload_id, size, thumb_size, duration_ms, ",
-            "width, height, title, game, views, created_at, ready_at, version, last_viewed_at from clips ",
+            "width, height, title, game, views, created_at, ready_at, version, last_viewed_at, cloud_clip_id from clips ",
             $rest
         )
     };

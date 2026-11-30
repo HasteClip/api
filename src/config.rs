@@ -33,6 +33,10 @@ pub struct Config {
     /// Stripe, for paid plans. Without it, the plans show but can't be
     /// bought.
     pub stripe: Option<Stripe>,
+    /// Wraps every cloud clip's key (`MASTER_KEY`, 32 bytes as base64).
+    /// Without it, there's no cloud storage. Lose it and no cloud clip can be
+    /// read again: keep a copy somewhere safe.
+    pub master_key: Option<[u8; 32]>,
 }
 
 pub struct Email {
@@ -63,6 +67,9 @@ pub struct S3 {
     pub bucket: String,
     pub access_key: String,
     pub secret_key: String,
+    /// The bucket in the path, not the host name (`S3_PATH_STYLE`): for S3
+    /// servers on this computer, which have no host names to give it.
+    pub path_style: bool,
 }
 
 pub struct Limits {
@@ -87,6 +94,7 @@ impl Config {
                 bucket: required("S3_BUCKET")?,
                 access_key: required("S3_ACCESS_KEY")?,
                 secret_key: required("S3_SECRET_KEY")?,
+                path_style: optional("S3_PATH_STYLE").is_some_and(|v| v == "1" || v == "true"),
             },
             limits: Limits {
                 clip_bytes: number::<i64>("MAX_CLIP_MB", 100)? * 1024 * 1024,
@@ -111,6 +119,7 @@ impl Config {
                 }),
                 None => None,
             },
+            master_key: optional("MASTER_KEY").map(|k| crate::crypt::master_key(&k)).transpose()?,
         })
     }
 }

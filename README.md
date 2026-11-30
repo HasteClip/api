@@ -27,6 +27,12 @@ Sharing needs no account. An account is for a plan, and for links that follow yo
 
 **Deleting an account** (on the account page) ends the plan at once, takes down every link it shared, and forgets everything about it.
 
+## Cloud storage
+
+With a plan, the app keeps clips online to free up room on the computer, and they come back to any computer signed in to the account. Each clip is encrypted by the app before it's uploaded, with a key of its own, in 64 KiB chunks (AES-256-GCM, the format in `crypt.rs`), so any part of it can be read without the rest and seeking works. This server keeps each key wrapped by its master key (`MASTER_KEY`): the bucket, and a copy of the database without that key, hold nothing anyone can read. Deleting a clip for good deletes its key too.
+
+Each clip is up to four files: the clip as it is, a copy that plays in any browser and chat, its picture, and an edited clip's edit folder (the recording it was cut from). Only the clip and its edit folder count against the plan's storage. A share link of a cloud clip is there at once: it plays the copy that's already uploaded (or, with "Original quality", the clip itself), decrypted on its way out. Deleted clips stay in Recently deleted for 30 days, and their links stop until they're restored. When a plan ends, its clips stay 90 days to download, or to keep with a new plan; nothing new uploads meanwhile. See `cloud.rs`.
+
 ## Privacy
 
 Nothing is stored about who watches or shares beyond:
@@ -77,12 +83,14 @@ Everything comes from environment variables:
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | "Continue with Google" (a web OAuth client, redirect URI `<APP_URL>/oauth/google/callback`). Without them, the button isn't there |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | | "Continue with Discord" (redirect `<APP_URL>/oauth/discord/callback`) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | | Stripe, for plans. Without them, the plans show but can't be bought |
+| `MASTER_KEY` | | 32 bytes, base64: wraps every cloud clip's key. Without it, there's no cloud storage. **Lose it and no cloud clip can be read again**: keep a copy somewhere safe, apart from the database's backups |
+| `S3_PATH_STYLE` | `false` | The bucket in the path, not the host name: for an S3 server on your own computer |
 | `STRIPE_MANAGED_PAYMENTS` | `true` | `false` only to try Checkout on an account Managed Payments isn't on for yet |
 | `PORT` | `8080` | |
 
 ## Running it
 
-On your own computer, `scripts/dev.sh` runs it with a Postgres of its own (in `.dev/`, made the first time): the API and share pages at `http://localhost:8080`, the web app at `http://127.0.0.1:8080` (another host, as in production). Sign-in codes are written to the log instead of emailed. The web app is built the first time; after changing it, `npm run build` in `web/` (a development server reads the new build without being restarted; `npm run dev` there gives a page that reloads as you edit, passing the server's own paths on to it). Point the app at it with `HASTECLIP_API=http://localhost:8080`. `scripts/dev.sh test` runs the tests.
+On your own computer, `scripts/dev.sh` runs it with a Postgres of its own (in `.dev/`, made the first time): the API and share pages at `http://localhost:8080`, the web app at `http://127.0.0.1:8080` (another host, as in production). Sign-in codes are written to the log instead of emailed. It runs an S3 server of its own too (versitygw, fetched the first time, files in `.dev/s3`), and makes a master key for cloud storage (`.dev/master-key`), so sharing and cloud storage work as they do in production. The web app is built the first time; after changing it, `npm run build` in `web/` (a development server reads the new build without being restarted; `npm run dev` there gives a page that reloads as you edit, passing the server's own paths on to it). Point the app at it with `HASTECLIP_API=http://localhost:8080`. `scripts/dev.sh test` runs the tests.
 
 Settings of your own go in `.dev/env` (`export NAME=value` lines): a bucket to share clips to, and for plans, a Stripe sandbox's keys. For those, sign the Stripe CLI in to the sandbox (`stripe login`), run `scripts/stripe-setup.sh` once (the products, prices and portal), then keep `stripe listen --forward-to localhost:8080/v1/billing/webhook` running and put the `whsec_…` it prints in `.dev/env` as `STRIPE_WEBHOOK_SECRET`. Test card: `4242 4242 4242 4242`.
 

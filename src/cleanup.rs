@@ -13,6 +13,12 @@ use crate::hourly::Event;
 /// fails, the clip stays so it can be tried again, and nothing lingers in
 /// the bucket unnoticed. A new version on its way goes too.
 pub async fn remove(app: &App, clip: &Clip) -> Result<(), String> {
+    // A cloud clip's link: its files are the cloud clip's, and stay.
+    if clip.cloud_clip_id.is_some() {
+        db::delete_clip(&app.db, &clip.id).await.map_err(|e| e.to_string())?;
+        app.hourly.count(Event::Removed);
+        return Ok(());
+    }
     if let Some(r) = db::replacement(&app.db, &clip.id).await.map_err(|e| e.to_string())? {
         drop_replacement(app, &r).await?;
     }
@@ -66,6 +72,23 @@ pub fn spawn(app: Arc<App>) {
 async fn sweep(app: &App) {
     if let Err(e) = db::accounts::forget_expired(&app.db).await {
         tracing::warn!("sweep: sign-ins: {e}");
+    }
+    // Cloud clips out of Recently deleted, never finished, or of a plan that
+    // ended 90 days ago.
+    if app.config.master_key.is_some() {
+        match db::cloud::due(&app.db).await {
+            Ok(due) => {
+                for c in &due {
+                    if let Err(e) = crate::cloud::purge(app, c).await {
+                        tracing::warn!(clip = c.id, "sweep: couldn't delete a cloud clip: {e}");
+                    }
+                }
+                if !due.is_empty() {
+                    tracing::info!(cloud = due.len(), "swept the cloud");
+                }
+            }
+            Err(e) => tracing::warn!("sweep: cloud: {e}"),
+        }
     }
     let stale = db::stale_uploads(&app.db).await;
     let unwatched = match app.config.retention_days {

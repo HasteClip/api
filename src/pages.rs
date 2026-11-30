@@ -40,8 +40,12 @@ pub async fn clip(
     State(app): State<Arc<App>>,
     method: Method,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     Path(name): Path<String>,
 ) -> Response {
+    // A cloud clip's link plays the clip itself, at its own quality, with
+    // `?original=1` (its page's "Original quality").
+    let original = uri.query().is_some_and(|q| q.split('&').any(|p| p == "original=1"));
     let (id, file) = match name.rsplit_once('.') {
         Some((id, "mp4")) => (id, Some(File::Video)),
         Some((id, "jpg")) => (id, Some(File::Thumb)),
@@ -53,18 +57,42 @@ pub async fn clip(
         Ok(None) => return gone(),
         Err(e) => return e.into_response(),
     };
-    match file {
-        Some(file) if method == Method::HEAD => look(&clip, file),
-        Some(File::Video) => play(&app, &clip, &headers).await,
-        Some(file) => watch(&app, &clip, file),
-        None => {
+    // A cloud clip's link: gone while the clip's in Recently deleted.
+    let cloud = match &clip.cloud_clip_id {
+        None => None,
+        Some(cid) => match db::cloud::get(&app.db, cid).await {
+            Ok(Some(c)) if c.is_ready() && c.deleted_at.is_none() => Some(c),
+            Ok(_) => return gone(),
+            Err(e) => {
+                tracing::error!("cloud clip {cid}: {e}");
+                return Broken.into_response();
+            }
+        },
+    };
+    match (file, &cloud) {
+        (Some(file), _) if method == Method::HEAD => look(&clip, file),
+        (Some(File::Video), Some(c)) => {
+            count_play(&app, &clip, &headers);
+            crate::cloud::play(&app, c, original, &headers).await
+        }
+        (Some(File::Thumb), Some(c)) => match crate::cloud::decrypted_thumb(&app, c).await {
+            Ok(Some(jpeg)) => {
+                ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "public, max-age=3600")], jpeg)
+                    .into_response()
+            }
+            Ok(None) => gone(),
+            Err(e) => e.into_response(),
+        },
+        (Some(File::Video), None) => play(&app, &clip, &headers).await,
+        (Some(file), None) => watch(&app, &clip, file),
+        (None, _) => {
             // A HEAD isn't someone opening the page: a link checker, or the
             // status page making sure clips' pages work.
             if method != Method::HEAD {
                 app.views.page(&clip.id);
                 app.hourly.count(Event::Open);
             }
-            page(&app, &ClipPage::new(&app, &clip))
+            page(&app, &ClipPage::new(&app, &clip, cloud.as_ref(), original))
         }
     }
 }
@@ -72,6 +100,17 @@ pub async fn clip(
 enum File {
     Video,
     Thumb,
+}
+
+/// A play is its start; the rest is the same play seeking or reading on.
+fn count_play(app: &App, clip: &Clip, headers: &HeaderMap) {
+    let range = headers.get(header::RANGE).map(HeaderValue::as_bytes);
+    if range.is_none_or(|r| r.starts_with(b"bytes=0-")) {
+        app.views.play(&clip.id);
+        if !is_status_check(headers) {
+            app.hourly.count(Event::Play);
+        }
+    }
 }
 
 /// What a file is, without sending anyone to it: a HEAD request, as a chat
@@ -103,13 +142,7 @@ fn look(clip: &Clip, file: File) -> Response {
 /// following it never were.
 async fn play(app: &App, clip: &Clip, headers: &HeaderMap) -> Response {
     let range = headers.get(header::RANGE).map(HeaderValue::as_bytes);
-    // A play is its start; the rest is the same play seeking or reading on.
-    if range.is_none_or(|r| r.starts_with(b"bytes=0-")) {
-        app.views.play(&clip.id);
-        if !is_status_check(headers) {
-            app.hourly.count(Event::Play);
-        }
-    }
+    count_play(app, clip, headers);
     let res =
         match app.storage.fetch(&clip.video_key, range, headers.get(header::IF_RANGE).map(HeaderValue::as_bytes)).await
         {
@@ -185,10 +218,22 @@ struct ClipPage {
     /// FxEmbed does: Discord made big ones bigger than the chat).
     embed_width: i32,
     embed_height: i32,
+    /// A cloud clip's: the way to its other quality (the smaller copy, or
+    /// the clip itself), as `(label, href)`.
+    switch: Option<(&'static str, String)>,
 }
 
 impl ClipPage {
-    fn new(app: &App, clip: &Clip) -> Self {
+    fn new(app: &App, clip: &Clip, cloud: Option<&crate::db::cloud::CloudClip>, original: bool) -> Self {
+        let has_copy = cloud.is_some_and(|c| c.web_key.is_some());
+        let original = original && has_copy;
+        let switch = match (has_copy, original) {
+            (false, _) => None,
+            (true, false) => Some(("Original quality", format!("/{}?original=1", clip.id))),
+            (true, true) => Some(("Smaller copy", format!("/{}", clip.id))),
+        };
+        let extra = if original { "&original=1" } else { "" };
+        let thumb = clip.thumb_key.is_some() || cloud.is_some_and(|c| c.thumb_key.is_some());
         let length = duration(clip.duration_ms);
         let date = clip
             .ready_at
@@ -205,8 +250,9 @@ impl ClipPage {
             page_url: app.link(&clip.id),
             // By version: a link to a file of one that's been replaced may
             // still be cached (the server always sends the newest).
-            video_url: app.link(&format!("{}.mp4?v={}", clip.id, clip.version)),
-            thumb_url: clip.thumb_key.as_ref().map(|_| app.link(&format!("{}.jpg?v={}", clip.id, clip.version))),
+            video_url: app.link(&format!("{}.mp4?v={}{extra}", clip.id, clip.version)),
+            thumb_url: thumb.then(|| app.link(&format!("{}.jpg?v={}", clip.id, clip.version))),
+            switch,
             width: clip.width,
             height: clip.height,
             embed_width: embed_size(clip.width, clip.height).0,

@@ -76,13 +76,14 @@ pub fn decrypt_chunks(key: &[u8; 32], prefix: &[u8; 8], first: u64, plain: u64, 
         }
         let nonce = nonce(prefix, i);
         let aad = [u8::from(i == last)];
-        out.extend(cipher.decrypt(Nonce::from_slice(&nonce), Payload { msg: chunk, aad: &aad }).ok()?);
+        out.extend(cipher.decrypt(&Nonce::from(nonce), Payload { msg: chunk, aad: &aad }).ok()?);
     }
     Some(out)
 }
 
-/// Encrypt a whole file (for tests and the server's own small files; the app
-/// encrypts as it uploads).
+/// Encrypt a whole file (the app encrypts as it uploads; this is the same,
+/// for the tests).
+#[cfg(test)]
 pub fn encrypt(key: &[u8; 32], prefix: &[u8; 8], plain: &[u8]) -> Vec<u8> {
     let cipher = Aes256Gcm::new(key.into());
     let mut out = Vec::with_capacity(encrypted_len(plain.len() as u64) as usize);
@@ -96,7 +97,7 @@ pub fn encrypt(key: &[u8; 32], prefix: &[u8; 8], plain: &[u8]) -> Vec<u8> {
         let nonce = nonce(prefix, i);
         let aad = [u8::from(i == n - 1)];
         let sealed = cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: &plain[from..to], aad: &aad })
+            .encrypt(&Nonce::from(nonce), Payload { msg: &plain[from..to], aad: &aad })
             .expect("AES-GCM encrypts any chunk this size");
         out.extend(sealed);
     }
@@ -120,7 +121,7 @@ pub fn master_key(b64: &str) -> Result<[u8; 32], String> {
 /// nonce, then the sealed key).
 pub fn wrap(master: &[u8; 32], key: &[u8; 32]) -> Vec<u8> {
     let nonce: [u8; 12] = rand::rng().random();
-    let sealed = Aes256Gcm::new(master.into()).encrypt(Nonce::from_slice(&nonce), key.as_slice()).expect("seals");
+    let sealed = Aes256Gcm::new(master.into()).encrypt(&Nonce::from(nonce), key.as_slice()).expect("seals");
     [nonce.as_slice(), &sealed].concat()
 }
 
@@ -129,14 +130,15 @@ pub fn unwrap(master: &[u8; 32], wrapped: &[u8]) -> Option<[u8; 32]> {
         return None;
     }
     let (nonce, sealed) = wrapped.split_at(12);
-    let key = Aes256Gcm::new(master.into()).decrypt(Nonce::from_slice(nonce), sealed).ok()?;
+    let nonce: [u8; 12] = nonce.try_into().ok()?;
+    let key = Aes256Gcm::new(master.into()).decrypt(&Nonce::from(nonce), sealed).ok()?;
     key.try_into().ok()
 }
 
 /// Seal small data (a clip's details) with its key, for the database.
 pub fn seal(key: &[u8; 32], data: &[u8]) -> Vec<u8> {
     let nonce: [u8; 12] = rand::rng().random();
-    let sealed = Aes256Gcm::new(key.into()).encrypt(Nonce::from_slice(&nonce), data).expect("seals");
+    let sealed = Aes256Gcm::new(key.into()).encrypt(&Nonce::from(nonce), data).expect("seals");
     [nonce.as_slice(), &sealed].concat()
 }
 
@@ -145,7 +147,8 @@ pub fn open(key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let (nonce, data) = sealed.split_at(12);
-    Aes256Gcm::new(key.into()).decrypt(Nonce::from_slice(nonce), data).ok()
+    let nonce: [u8; 12] = nonce.try_into().ok()?;
+    Aes256Gcm::new(key.into()).decrypt(&Nonce::from(nonce), data).ok()
 }
 
 #[cfg(test)]

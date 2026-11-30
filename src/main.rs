@@ -14,6 +14,7 @@ mod api;
 mod auth;
 mod billing;
 mod cleanup;
+mod cloud;
 mod config;
 mod crypt;
 mod db;
@@ -170,6 +171,14 @@ async fn run() -> Result<(), String> {
                 .route("/v1/plans", get(account_api::plans))
                 .route("/v1/billing/checkout", post(account_api::checkout))
                 .route("/v1/billing/manage", post(account_api::manage))
+                .route("/v1/cloud", get(cloud::storage))
+                .route("/v1/cloud/clips", get(cloud::list).post(cloud::create))
+                .route("/v1/cloud/clips/{id}", axum::routing::patch(cloud::rename).delete(cloud::delete))
+                .route("/v1/cloud/clips/{id}/complete", post(cloud::complete))
+                .route("/v1/cloud/clips/{id}/download", get(cloud::download))
+                .route("/v1/cloud/clips/{id}/thumb", get(cloud::thumb))
+                .route("/v1/cloud/clips/{id}/restore", post(cloud::restore))
+                .route("/v1/cloud/clips/{id}/link", post(cloud::link))
                 .layer(limits::layer(&calls)),
         )
         .route("/v1/auth/token", post(account_api::token).layer(limits::layer(&codes)))

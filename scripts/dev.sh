@@ -7,7 +7,8 @@
 #                           is built first if it isn't yet (web/, with npm).
 #   scripts/dev.sh test     the tests
 #   scripts/dev.sh db       just the database
-#   scripts/dev.sh stop     stop the database
+#   scripts/dev.sh s3       just the S3 server (versitygw, in .dev/s3)
+#   scripts/dev.sh stop     stop the database and the S3 server
 #
 # The database is a Postgres of its own in .dev/pg (port 54329, no
 # password), made the first time. Sign-in codes are written to the log
@@ -40,9 +41,43 @@ db() {
         grep -q 1 || "$PG/createdb" -h localhost -p 54329 -U postgres hasteclip
 }
 
+# An S3 server of its own (versitygw, on disk in .dev/s3, port 9000), fetched
+# the first time and checked against its published checksum, with the bucket
+# made: sharing and cloud storage work as they do with the real bucket.
+VGW=v1.11.0
+s3() {
+    mkdir -p .dev/bin .dev/s3
+    if [ ! -x .dev/bin/versitygw ]; then
+        case "$(uname -s)_$(uname -m)" in
+        Darwin_arm64) arch=Darwin_arm64 ;; Darwin_x86_64) arch=Darwin_x86_64 ;;
+        Linux_x86_64) arch=Linux_x86_64 ;; Linux_aarch64) arch=Linux_arm64 ;;
+        *) echo "No versitygw for this system: set S3_* in .dev/env" >&2; return 1 ;;
+        esac
+        tmp=$(mktemp -d)
+        base=https://github.com/versity/versitygw/releases/download/$VGW
+        curl -fsSL -o "$tmp/vgw.tar.gz" "$base/versitygw_${VGW}_$arch.tar.gz"
+        curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
+        want=$(grep "_$arch.tar.gz" "$tmp/checksums.txt" | cut -d' ' -f1)
+        got=$(shasum -a 256 "$tmp/vgw.tar.gz" | cut -d' ' -f1)
+        [ -n "$want" ] && [ "$want" = "$got" ] || { echo "versitygw's checksum doesn't match" >&2; return 1; }
+        tar -xzf "$tmp/vgw.tar.gz" -C "$tmp" && cp "$tmp"/versitygw_*/versitygw .dev/bin/
+    fi
+    if ! curl -s -o /dev/null http://127.0.0.1:9000/; then
+        ROOT_ACCESS_KEY=devaccess ROOT_SECRET_KEY=devsecret12345 \
+            nohup .dev/bin/versitygw --port 127.0.0.1:9000 posix .dev/s3 >.dev/s3.log 2>&1 &
+        sleep 1
+    fi
+    curl -s -o /dev/null -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user devaccess:devsecret12345 \
+        http://127.0.0.1:9000/hasteclip-dev
+}
+
 case "${1:-run}" in
 db) db ;;
-stop) "$(pg_bin)/pg_ctl" -D .dev/pg stop ;;
+s3) s3 ;;
+stop)
+    "$(pg_bin)/pg_ctl" -D .dev/pg stop
+    pkill -f "versitygw --port 127.0.0.1:9000" || true
+    ;;
 test)
     db
     DATABASE_URL=postgres://postgres@localhost:54329/postgres cargo test
@@ -54,14 +89,18 @@ run)
     if [ ! -f web/dist/index.html ]; then
         (cd web && npm ci --no-audit --no-fund && npm run build)
     fi
-    # No bucket of its own: sharing a clip fails, everything else works.
-    export S3_BUCKET="${S3_BUCKET:-none}" S3_ACCESS_KEY="${S3_ACCESS_KEY:-none}" S3_SECRET_KEY="${S3_SECRET_KEY:-none}"
-    export S3_ENDPOINT="${S3_ENDPOINT:-http://localhost:9}"
+    s3
+    export S3_ENDPOINT=http://127.0.0.1:9000 S3_REGION=us-east-1 S3_PATH_STYLE=1 S3_BUCKET=hasteclip-dev
+    export S3_ACCESS_KEY=devaccess S3_SECRET_KEY=devsecret12345
+    # Cloud storage's master key: made once, kept in .dev.
+    [ -f .dev/master-key ] || head -c 32 /dev/urandom | base64 >.dev/master-key
+    MASTER_KEY=$(cat .dev/master-key)
+    export MASTER_KEY
     [ -f .dev/env ] && . ./.dev/env
     exec cargo run
     ;;
 *)
-    echo "scripts/dev.sh [run|test|db|stop]" >&2
+    echo "scripts/dev.sh [run|test|db|s3|stop]" >&2
     exit 2
     ;;
 esac
