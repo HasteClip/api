@@ -138,7 +138,7 @@ pub async fn me(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Me>,
         }),
         links: MyLinks { used, limit: link_room(&app, plan), never_expire: plan.is_some() },
         manageable: a.stripe_customer_id.is_some(),
-        account_url: app.config.account_url.clone(),
+        account_url: app.config.app_url.clone(),
         email: a.email,
     }))
 }
@@ -159,7 +159,7 @@ pub struct Plans {
 }
 
 pub async fn plans(State(app): State<Arc<App>>) -> Json<Plans> {
-    Json(Plans { plans: &PLANS, buyable: app.config.stripe.is_some(), account_url: app.config.account_url.clone() })
+    Json(Plans { plans: &PLANS, buyable: app.config.stripe.is_some(), account_url: app.config.app_url.clone() })
 }
 
 #[derive(Deserialize)]

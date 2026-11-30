@@ -483,7 +483,7 @@ fn gigabytes(bytes: i64) -> String {
     if bytes % (1 << 30) == 0 {
         return format!("{} GB", bytes >> 30);
     }
-    crate::account_pages::storage(bytes)
+    crate::billing::storage(bytes)
 }
 
 pub async fn list(State(app): State<Arc<App>>, uploader: Uploader) -> Result<Json<Vec<Listed>>, ApiError> {

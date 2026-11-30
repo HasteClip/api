@@ -55,9 +55,10 @@ pub fn yearly_saving() -> i64 {
     PLANS.iter().map(|p| ((12 * p.month - p.year) * 100 + 6 * p.month) / (12 * p.month)).max().unwrap_or(0)
 }
 
-/// `$5`, `$50`, `$4.17`.
-pub fn dollars(cents: i64) -> String {
-    if cents % 100 == 0 { format!("${}", cents / 100) } else { format!("${}.{:02}", cents / 100, cents % 100) }
+/// `500 GB`, `1 TB`.
+pub fn storage(bytes: i64) -> String {
+    const TB: i64 = 1_000_000_000_000;
+    if bytes >= TB && bytes % TB == 0 { format!("{} TB", bytes / TB) } else { format!("{} GB", bytes / 1_000_000_000) }
 }
 
 /// Stripe's price ids by lookup key, found once.
@@ -136,7 +137,7 @@ pub async fn checkout(app: &App, account: &Account, plan: &Plan, interval: &str)
         return Err(BillingError("You already have a plan. Change it under Manage plan.".into()));
     }
     let price = price(app, plan, interval).await?;
-    let base = &app.config.account_url;
+    let base = &app.config.app_url;
     let mut form = vec![
         field("mode", "subscription"),
         field("line_items[0][price]", &price),
@@ -163,7 +164,7 @@ pub async fn portal(app: &App, account: &Account) -> Result<String, BillingError
     let Some(customer) = &account.stripe_customer_id else {
         return Err(BillingError("You don't have a plan to manage yet.".into()));
     };
-    let form = [field("customer", customer), field("return_url", format!("{}/", app.config.account_url))];
+    let form = [field("customer", customer), field("return_url", format!("{}/", app.config.app_url))];
     let session = call(app, reqwest::Method::POST, "billing_portal/sessions", &form).await?;
     session["url"].as_str().map(str::to_owned).ok_or_else(|| BillingError::broken("portal", "no url"))
 }
@@ -370,11 +371,10 @@ mod tests {
 
     #[test]
     fn money_reads_plainly() {
-        assert_eq!(dollars(500), "$5");
-        assert_eq!(dollars(5000), "$50");
-        assert_eq!(dollars(417), "$4.17");
         assert_eq!(plan("pro").unwrap().storage, 1_000_000_000_000);
         assert!(plan("max").is_none());
         assert_eq!(yearly_saving(), 17);
+        assert_eq!(storage(500_000_000_000), "500 GB");
+        assert_eq!(storage(1_000_000_000_000), "1 TB");
     }
 }

@@ -2,8 +2,9 @@
 # Run the server on this computer, for working on it:
 #
 #   scripts/dev.sh          the server, at http://localhost:8080 (the API and
-#                           share pages) and http://127.0.0.1:8080 (the
-#                           account site: another host, as in production)
+#                           share pages) and http://127.0.0.1:8080 (the web
+#                           app: another host, as in production). The web app
+#                           is built first if it isn't yet (web/, with npm).
 #   scripts/dev.sh test     the tests
 #   scripts/dev.sh db       just the database
 #   scripts/dev.sh stop     stop the database
@@ -49,7 +50,10 @@ test)
 run)
     db
     export DATABASE_URL=postgres://postgres@localhost:54329/hasteclip
-    export SHARE_URL=http://localhost:8080 ACCOUNT_URL=http://127.0.0.1:8080
+    export SHARE_URL=http://localhost:8080 APP_URL=http://127.0.0.1:8080
+    if [ ! -f web/dist/index.html ]; then
+        (cd web && npm ci --no-audit --no-fund && npm run build)
+    fi
     # No bucket of its own: sharing a clip fails, everything else works.
     export S3_BUCKET="${S3_BUCKET:-none}" S3_ACCESS_KEY="${S3_ACCESS_KEY:-none}" S3_SECRET_KEY="${S3_SECRET_KEY:-none}"
     export S3_ENDPOINT="${S3_ENDPOINT:-http://localhost:9}"
