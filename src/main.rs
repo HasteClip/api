@@ -187,6 +187,8 @@ async fn run() -> Result<(), String> {
                 .route("/v1/cloud/clips/{id}/thumb", get(cloud::thumb))
                 .route("/v1/cloud/clips/{id}/restore", post(cloud::restore))
                 .route("/v1/cloud/clips/{id}/link", post(cloud::link))
+                .route("/v1/cloud/clips/{id}/play", post(cloud::play_links))
+                .route("/v1/cloud/play/{id}/{which}", get(cloud::played))
                 .layer(limits::layer(&calls)),
         )
         .route("/v1/auth/token", post(account_api::token).layer(limits::layer(&codes)))

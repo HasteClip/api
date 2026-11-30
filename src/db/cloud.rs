@@ -26,6 +26,10 @@ pub struct CloudClip {
     pub thumb_size: Option<i64>,
     pub assets_key: Option<String>,
     pub assets_size: Option<i64>,
+    /// An edited clip's original recording (the rest of its edit folder is
+    /// `assets`). A new version of the clip shares it with the old one.
+    pub original_key: Option<String>,
+    pub original_size: Option<i64>,
     pub uploads: Json<std::collections::HashMap<String, String>>,
     pub duration_ms: i32,
     pub width: i32,
@@ -42,9 +46,10 @@ impl CloudClip {
     }
 
     /// The bytes it counts against its account's storage: the clip and its
-    /// edit folder. The web copy and picture are ours to keep.
+    /// edit folder, with its original. The web copy and picture are ours to
+    /// keep.
     pub fn counted(&self) -> i64 {
-        self.video_size + self.assets_size.unwrap_or(0)
+        self.video_size + self.assets_size.unwrap_or(0) + self.original_size.unwrap_or(0)
     }
 }
 
@@ -52,7 +57,8 @@ macro_rules! cloud_clips {
     ($rest:literal) => {
         concat!(
             "select id, account_id, state, wrapped_key, meta, video_key, video_size, web_key, web_size, thumb_key, ",
-            "thumb_size, assets_key, assets_size, uploads, duration_ms, width, height, fps, recorded_at, ",
+            "thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, height, ",
+            "fps, recorded_at, ",
             "deleted_at, replaces from cloud_clips ",
             $rest
         )
@@ -72,6 +78,8 @@ pub struct NewCloudClip<'a> {
     pub thumb_size: Option<i64>,
     pub assets_key: Option<&'a str>,
     pub assets_size: Option<i64>,
+    pub original_key: Option<&'a str>,
+    pub original_size: Option<i64>,
     pub uploads: &'a std::collections::HashMap<String, String>,
     pub duration_ms: i32,
     pub width: i32,
@@ -84,8 +92,9 @@ pub struct NewCloudClip<'a> {
 pub async fn add(db: &PgPool, c: &NewCloudClip<'_>) -> sqlx::Result<()> {
     sqlx::query(
         "insert into cloud_clips (id, account_id, wrapped_key, meta, video_key, video_size, web_key, web_size, \
-         thumb_key, thumb_size, assets_key, assets_size, uploads, duration_ms, width, height, fps, recorded_at, \
-         replaces) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
+         thumb_key, thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, \
+         height, fps, recorded_at, replaces) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
     )
     .bind(c.id)
     .bind(c.account_id)
@@ -99,6 +108,8 @@ pub async fn add(db: &PgPool, c: &NewCloudClip<'_>) -> sqlx::Result<()> {
     .bind(c.thumb_size)
     .bind(c.assets_key)
     .bind(c.assets_size)
+    .bind(c.original_key)
+    .bind(c.original_size)
     .bind(Json(c.uploads))
     .bind(c.duration_ms)
     .bind(c.width)
@@ -122,11 +133,13 @@ pub async fn of_account(db: &PgPool, account_id: i64) -> sqlx::Result<Vec<CloudC
 }
 
 /// Bytes an account has in its storage: every clip not in Recently deleted,
-/// uploaded or on its way.
+/// uploaded or on its way. An original two versions share counts once.
 pub async fn used(db: &PgPool, account_id: i64) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "select coalesce(sum(video_size + coalesce(assets_size, 0)), 0)::bigint from cloud_clips \
-         where account_id = $1 and deleted_at is null",
+        "select ((select coalesce(sum(video_size + coalesce(assets_size, 0)), 0) from cloud_clips \
+             where account_id = $1 and deleted_at is null) \
+         + (select coalesce(sum(original_size), 0) from (select distinct on (original_key) original_size \
+             from cloud_clips where account_id = $1 and deleted_at is null and original_key is not null) o))::bigint",
     )
     .bind(account_id)
     .fetch_one(db)
@@ -153,6 +166,45 @@ pub async fn set_deleted(db: &PgPool, id: &str, deleted: bool) -> sqlx::Result<(
         .execute(db)
         .await
         .map(drop)
+}
+
+/// Whether another clip has the file `key` too (an original two versions
+/// share): it stays when this one goes.
+pub async fn shared_elsewhere(db: &PgPool, key: &str, not: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("select exists (select 1 from cloud_clips where original_key = $1 and id <> $2)")
+        .bind(key)
+        .bind(not)
+        .fetch_one(db)
+        .await
+}
+
+/// `old` was replaced by `new` (a new version): whatever pointed at `old`
+/// points at `new` now.
+pub async fn add_replaced(db: &PgPool, old: &str, new: &str, account_id: i64) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("update cloud_replaced set new_id = $2 where new_id = $1")
+        .bind(old)
+        .bind(new)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "insert into cloud_replaced (old_id, new_id, account_id) values ($1, $2, $3) \
+         on conflict (old_id) do update set new_id = excluded.new_id",
+    )
+    .bind(old)
+    .bind(new)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// An account's replaced versions, and what each became: `(old, new)`.
+pub async fn replaced_of_account(db: &PgPool, account_id: i64) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as("select old_id, new_id from cloud_replaced where account_id = $1")
+        .bind(account_id)
+        .fetch_all(db)
+        .await
 }
 
 pub async fn remove(db: &PgPool, id: &str) -> sqlx::Result<()> {
@@ -259,6 +311,8 @@ mod tests {
             thumb_size: None,
             assets_key: Some("cloud/x/assets"),
             assets_size: Some(500),
+            original_key: None,
+            original_size: None,
             uploads,
             duration_ms: 30_000,
             width: 1920,
@@ -296,6 +350,36 @@ mod tests {
         set_deleted(&db, "c2", false).await.unwrap();
         assert_eq!(used(&db, a).await.unwrap(), 3000);
         assert_eq!(of_account(&db, a).await.unwrap().len(), 2);
+    }
+
+    #[sqlx::test]
+    async fn versions_share_their_original(db: PgPool) {
+        let a = with_plan(&db).await;
+        let none = Default::default();
+        let with_original = |id| NewCloudClip {
+            original_key: Some("cloud/x/v1/original"),
+            original_size: Some(10_000),
+            ..clip(id, a, &none)
+        };
+        add(&db, &with_original("v1")).await.unwrap();
+        assert_eq!(used(&db, a).await.unwrap(), 11_500);
+        // A new version on its way: its original is the same one, counted once.
+        add(&db, &NewCloudClip { replaces: Some("v1"), ..with_original("v2") }).await.unwrap();
+        assert_eq!(used(&db, a).await.unwrap(), 13_000);
+        assert!(shared_elsewhere(&db, "cloud/x/v1/original", "v1").await.unwrap());
+        add_replaced(&db, "v1", "v2", a).await.unwrap();
+        remove(&db, "v1").await.unwrap();
+        assert!(!shared_elsewhere(&db, "cloud/x/v1/original", "v2").await.unwrap());
+        // Edited again: what v1 became is v3 now.
+        add(&db, &with_original("v3")).await.unwrap();
+        add_replaced(&db, "v2", "v3", a).await.unwrap();
+        remove(&db, "v2").await.unwrap();
+        let mut r = replaced_of_account(&db, a).await.unwrap();
+        r.sort();
+        assert_eq!(r, [("v1".to_owned(), "v3".to_owned()), ("v2".to_owned(), "v3".to_owned())]);
+        // Gone for good: nothing points at it.
+        remove(&db, "v3").await.unwrap();
+        assert!(replaced_of_account(&db, a).await.unwrap().is_empty());
     }
 
     #[sqlx::test]

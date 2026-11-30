@@ -36,9 +36,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use futures_util::StreamExt;
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -53,6 +55,9 @@ const ENCRYPTED: &str = "application/octet-stream";
 /// Most a clip's details (as JSON) may be.
 const MAX_META: usize = 64 * 1024;
 const MAX_THUMB: i64 = 5 * 1024 * 1024;
+/// How long a play link works (the app asks for a new one each time it
+/// opens a clip).
+const PLAY_LINK_LIFE: i64 = 12 * 60 * 60;
 const MAX_DURATION_MS: i32 = 24 * 60 * 60 * 1000;
 
 fn master(app: &App) -> Result<&[u8; 32], ApiError> {
@@ -147,8 +152,14 @@ pub struct Listed {
     height: i32,
     /// Bytes it counts against the storage.
     size: i64,
+    /// Of those, its original recording's (an edited clip's): kept to edit
+    /// it again.
+    original_size: i64,
     /// It has an edit folder (the recording it was cut from).
     has_original: bool,
+    /// The clips it's a new version of (edits), which are gone: a computer
+    /// that still knows one of them knows this one.
+    replaced: Vec<String>,
     /// It has a smaller copy for watching: the clip itself is then its
     /// "Original quality".
     has_web: bool,
@@ -157,6 +168,9 @@ pub struct Listed {
     deleted_at: Option<String>,
     /// Its share link, if it has one.
     link: Option<String>,
+    /// Its details, as the app sent them (its owner's to see): where it goes
+    /// in the library, its collections and markers.
+    meta: serde_json::Value,
 }
 
 pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Vec<Listed>>, ApiError> {
@@ -167,9 +181,13 @@ pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Ve
 pub async fn list_of(app: &App, account: &Account) -> Result<Vec<Listed>, ApiError> {
     master(app)?;
     let clips = db::of_account(&app.db, account.id).await?;
+    let mut replaced: HashMap<String, Vec<String>> = HashMap::new();
+    for (old, new) in db::replaced_of_account(&app.db, account.id).await? {
+        replaced.entry(new).or_default().push(old);
+    }
     let mut out = Vec::with_capacity(clips.len());
     for c in &clips {
-        out.push(listed(app, c).await?);
+        out.push(listed(app, c, replaced.remove(&c.id).unwrap_or_default()).await?);
     }
     Ok(out)
 }
@@ -186,13 +204,18 @@ pub struct NewClip {
     height: i32,
     fps: Option<f32>,
     /// The plain sizes of its files: the clip, its web copy, its picture, its
-    /// edit folder (a zip).
+    /// edit folder (a zip, without the original), its original recording.
     video_size: i64,
     web_size: Option<i64>,
     thumb_size: Option<i64>,
     assets_size: Option<i64>,
+    original_size: Option<i64>,
     /// The clip this is a new version of.
     replaces: Option<String>,
+    /// The new version's original is the one `replaces` has: it's kept, not
+    /// uploaded again (`key` is then that clip's key).
+    #[serde(default)]
+    keep_original: bool,
 }
 
 #[derive(Serialize)]
@@ -217,6 +240,7 @@ pub struct Uploading {
     web: Option<Parts>,
     thumb: Option<Put>,
     assets: Option<Parts>,
+    original: Option<Parts>,
     expires_in: u64,
 }
 
@@ -240,7 +264,12 @@ pub async fn create(
     let recorded_at =
         OffsetDateTime::parse(&n.recorded_at, &Rfc3339).map_err(|_| bad("When it was recorded isn't right."))?;
     let positive = |s: Option<i64>| s.is_none_or(|s| s > 0);
-    if n.video_size < 1 || !positive(n.web_size) || !positive(n.thumb_size) || !positive(n.assets_size) {
+    if n.video_size < 1
+        || !positive(n.web_size)
+        || !positive(n.thumb_size)
+        || !positive(n.assets_size)
+        || !positive(n.original_size)
+    {
         return Err(bad("A file of the clip is empty."));
     }
     if n.thumb_size.is_some_and(|t| t > MAX_THUMB) {
@@ -260,8 +289,23 @@ pub async fn create(
         Some(id) => Some(own(&app, account, id).await?),
         None => None,
     };
+    // Its original kept from the version it replaces: that version's, with
+    // its key (anything else couldn't decrypt it).
+    let kept = match (&replaced, n.keep_original) {
+        (_, false) => None,
+        (Some(old), true) => match (&old.original_key, old.original_size) {
+            (Some(k), Some(s)) if n.original_size.is_none() && key_of(&app, old)? == key => Some((k.clone(), s)),
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "The original to keep isn't there. Upload it with the clip.",
+                ));
+            }
+        },
+        (None, true) => return Err(bad("There's no version to keep the original of.")),
+    };
     let freed = replaced.as_ref().map_or(0, CloudClip::counted);
-    let adds = n.video_size + n.assets_size.unwrap_or(0);
+    let adds = n.video_size + n.assets_size.unwrap_or(0) + kept.as_ref().map_or(n.original_size.unwrap_or(0), |k| k.1);
     if r.used - freed + adds > r.quota {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -289,6 +333,12 @@ pub async fn create(
         Some(s) => Some(multipart("assets", s).await?),
         None => None,
     };
+    let original = match n.original_size {
+        Some(s) => Some(multipart("original", s).await?),
+        None => None,
+    };
+    let original_key = kept.as_ref().map(|k| k.0.as_str()).or(original.as_ref().map(|o| o.0.as_str()));
+    let original_size = kept.as_ref().map(|k| k.1).or(n.original_size);
     let thumb = n.thumb_size.map(|s| {
         let size = crypt::encrypted_len(s as u64);
         (path("thumb"), Put { size, url: app.storage.put_link(&path("thumb"), ENCRYPTED, size).into() })
@@ -308,6 +358,8 @@ pub async fn create(
             thumb_size: n.thumb_size,
             assets_key: assets.as_ref().map(|a| a.0.as_str()),
             assets_size: n.assets_size,
+            original_key,
+            original_size,
             uploads: &uploads,
             duration_ms: n.duration_ms,
             width: n.width,
@@ -326,6 +378,7 @@ pub async fn create(
             web: web.map(|w| w.1),
             thumb: thumb.map(|t| t.1),
             assets: assets.map(|a| a.1),
+            original: original.map(|o| o.1),
             expires_in: UPLOAD_LINK_LIFE.as_secs(),
         }),
     ))
@@ -334,7 +387,7 @@ pub async fn create(
 #[derive(Deserialize)]
 pub struct Done {
     /// Each multipart file's parts' ETags, in order, by file: `video`, `web`,
-    /// `assets`.
+    /// `assets`, `original`.
     etags: HashMap<String, Vec<String>>,
 }
 
@@ -351,6 +404,7 @@ pub async fn complete(
             ("video", Some((&clip.video_key, clip.video_size))),
             ("web", clip.web_key.as_ref().zip(clip.web_size)),
             ("assets", clip.assets_key.as_ref().zip(clip.assets_size)),
+            ("original", clip.original_key.as_ref().zip(clip.original_size)),
         ];
         for (name, file) in files {
             let Some((key, plain)) = file else { continue };
@@ -374,6 +428,7 @@ pub async fn complete(
             clip.web_key.as_ref().zip(clip.web_size),
             clip.thumb_key.as_ref().zip(clip.thumb_size),
             clip.assets_key.as_ref().zip(clip.assets_size),
+            clip.original_key.as_ref().zip(clip.original_size),
         ]
         .into_iter()
         .flatten()
@@ -395,25 +450,29 @@ pub async fn complete(
             ));
         }
         db::mark_ready(&app.db, &clip.id).await?;
-        // A new version: its link moves over, and the old one goes.
+        // A new version: its link moves over, and the old one goes (what
+        // knew it finds this one).
         if let Some(old) = &clip.replaces
             && let Some(old) = db::get(&app.db, old).await?
             && old.account_id == clip.account_id
         {
             db::move_link(&app.db, &old.id, &clip).await?;
+            db::add_replaced(&app.db, &old.id, &clip.id, clip.account_id).await?;
             purge(&app, &old).await.map_err(|e| ApiError::internal("replace", e))?;
         }
         tracing::info!(clip = clip.id, account = clip.account_id, size = clip.counted(), "uploaded to the cloud");
     }
     let clip = own(&app, &signed.account, &id).await?;
-    Ok(Json(listed(&app, &clip).await?))
+    let replaced = clip.replaces.iter().cloned().collect();
+    Ok(Json(listed(&app, &clip, replaced).await?))
 }
 
 /// A clip as the lists say it. One whose key doesn't unwrap (it shouldn't
 /// happen) is listed without its name, not left out.
-async fn listed(app: &App, c: &CloudClip) -> Result<Listed, ApiError> {
+async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>) -> Result<Listed, ApiError> {
     let meta = key_of(app, c).map(|k| open_meta(&k, c)).unwrap_or_default();
     let n = names(&meta);
+    let link = db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id));
     Ok(Listed {
         id: c.id.clone(),
         state: c.state.clone(),
@@ -424,11 +483,14 @@ async fn listed(app: &App, c: &CloudClip) -> Result<Listed, ApiError> {
         width: c.width,
         height: c.height,
         size: c.counted(),
-        has_original: c.assets_key.is_some(),
+        original_size: c.original_size.unwrap_or(0),
+        has_original: c.assets_key.is_some() || c.original_key.is_some(),
+        replaced,
         has_web: c.web_key.is_some(),
         has_thumb: c.thumb_key.is_some(),
         deleted_at: rfc3339(c.deleted_at),
-        link: db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id)),
+        link,
+        meta,
     })
 }
 
@@ -445,6 +507,7 @@ pub struct Download {
     meta: serde_json::Value,
     video: File,
     assets: Option<File>,
+    original: Option<File>,
 }
 
 pub async fn download(
@@ -463,6 +526,7 @@ pub async fn download(
         key: STANDARD.encode(key),
         video: file(&clip.video_key, clip.video_size),
         assets: clip.assets_key.as_deref().zip(clip.assets_size).map(|(k, s)| file(k, s)),
+        original: clip.original_key.as_deref().zip(clip.original_size).map(|(k, s)| file(k, s)),
     }))
 }
 
@@ -526,6 +590,33 @@ pub async fn rename_meta(app: &App, clip: &CloudClip, meta: &serde_json::Value) 
             .await?;
     }
     Ok(())
+}
+
+/// A clip's file name for a new title, as the app names clips: its time
+/// kept (`clip_2026-11-30_10-00-00 - Ace.mp4`), the title after it, its
+/// type the same; characters no file name can have left out.
+pub fn file_for_title(file: &str, title: &str) -> String {
+    let name: String = title
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+        .collect();
+    let name = name.trim().trim_end_matches('.');
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, "mp4"));
+    let stamped = ["clip_", "recording_", "screenshot_"].iter().find_map(|p| {
+        let ts = stem.strip_prefix(p)?.get(..19)?;
+        time::PrimitiveDateTime::parse(
+            ts,
+            time::macros::format_description!("[year]-[month]-[day]_[hour]-[minute]-[second]"),
+        )
+        .ok()?;
+        Some(format!("{p}{ts}"))
+    });
+    match (stamped, name.is_empty()) {
+        (Some(s), true) => format!("{s}.{ext}"),
+        (Some(s), false) => format!("{s} - {name}.{ext}"),
+        (None, true) => file.to_owned(),
+        (None, false) => format!("{name}.{ext}"),
+    }
 }
 
 /// A clip's details as they're kept (for the web app to change its name in).
@@ -638,6 +729,7 @@ pub async fn purge(app: &App, clip: &CloudClip) -> Result<(), String> {
         let key = match name.as_str() {
             "video" => &clip.video_key,
             "web" => clip.web_key.as_ref().unwrap_or(&clip.video_key),
+            "original" => clip.original_key.as_ref().unwrap_or(&clip.video_key),
             _ => clip.assets_key.as_ref().unwrap_or(&clip.video_key),
         };
         app.storage.abort_upload(key, upload).await?;
@@ -645,6 +737,12 @@ pub async fn purge(app: &App, clip: &CloudClip) -> Result<(), String> {
     for key in [Some(&clip.video_key), clip.web_key.as_ref(), clip.thumb_key.as_ref(), clip.assets_key.as_ref()]
         .into_iter()
         .flatten()
+    {
+        app.storage.delete(key).await?;
+    }
+    // Its original, unless another version has it too.
+    if let Some(key) = &clip.original_key
+        && !db::shared_elsewhere(&app.db, key, &clip.id).await.map_err(|e| e.to_string())?
     {
         app.storage.delete(key).await?;
     }
@@ -731,9 +829,114 @@ pub fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
 
 /// The cloud clip's web copy (or, `original`, the clip itself), decrypted,
 /// the part `headers` asks for, as it comes from the bucket.
+/// Which of a clip's files plays: its copy for browsers (the clip itself
+/// when it has none), the clip itself, or the recording it was cut from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Which {
+    Web,
+    Video,
+    Original,
+}
+
+impl Which {
+    fn name(self) -> &'static str {
+        match self {
+            Which::Web => "web",
+            Which::Video => "video",
+            Which::Original => "original",
+        }
+    }
+
+    fn of(name: &str) -> Option<Self> {
+        [Which::Web, Which::Video, Which::Original].into_iter().find(|w| w.name() == name)
+    }
+}
+
+/// The clip's copy for browsers, or (`original`) the clip itself.
 pub async fn play(app: &App, clip: &CloudClip, original: bool, headers: &HeaderMap) -> Response {
-    let (key_name, plain) = match (&clip.web_key, clip.web_size) {
-        (Some(k), Some(s)) if !original => (k.clone(), s as u64),
+    play_file(app, clip, if original { Which::Video } else { Which::Web }, headers).await
+}
+
+/// The signature of a play link: the clip, the file, and until when.
+fn play_signature(master: &[u8; 32], id: &str, which: Which, until: i64) -> Hmac<Sha256> {
+    let mut derive = Hmac::<Sha256>::new_from_slice(master).expect("HMAC takes any key");
+    derive.update(b"hasteclip play links");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&derive.finalize().into_bytes()).expect("HMAC takes any key");
+    mac.update(format!("{id}/{}/{until}", which.name()).as_bytes());
+    mac
+}
+
+/// A link that plays one of the clip's files for a while, to whoever has it
+/// (the app's player, which hands it to ffmpeg: no header to send).
+fn play_link(master: &[u8; 32], id: &str, which: Which, now: i64) -> String {
+    let until = now + PLAY_LINK_LIFE;
+    let tag = play_signature(master, id, which, until).finalize().into_bytes();
+    format!("/v1/cloud/play/{id}/{}?until={until}&sig={}", which.name(), URL_SAFE_NO_PAD.encode(&tag[..16]))
+}
+
+#[derive(Serialize)]
+pub struct PlayLinks {
+    /// The clip itself, and the recording it was cut from (an edited clip):
+    /// paths on this server.
+    video: String,
+    original: Option<String>,
+    expires_in: i64,
+}
+
+/// Links that play a clip in the app (its player, its editor).
+pub async fn play_links(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> Result<Json<PlayLinks>, ApiError> {
+    let master = *master(&app)?;
+    let clip = own(&app, &signed.account, &id).await?;
+    if !clip.is_ready() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "It's still uploading."));
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    Ok(Json(PlayLinks {
+        video: play_link(&master, &clip.id, Which::Video, now),
+        original: clip.original_key.as_ref().map(|_| play_link(&master, &clip.id, Which::Original, now)),
+        expires_in: PLAY_LINK_LIFE,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct Signature {
+    until: i64,
+    sig: String,
+}
+
+/// A play link, played: if its signature's right and it hasn't run out.
+pub async fn played(
+    State(app): State<Arc<App>>,
+    Path((id, which)): Path<(String, String)>,
+    Query(s): Query<Signature>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let master = *master(&app)?;
+    let gone = || ApiError::new(StatusCode::NOT_FOUND, "That link has stopped working.");
+    let which = Which::of(&which).ok_or_else(gone)?;
+    let tag = URL_SAFE_NO_PAD.decode(&s.sig).map_err(|_| gone())?;
+    if tag.len() != 16
+        || s.until < OffsetDateTime::now_utc().unix_timestamp()
+        || play_signature(&master, &id, which, s.until).verify_truncated_left(&tag).is_err()
+    {
+        return Err(gone());
+    }
+    let clip = db::get(&app.db, &id).await?.filter(CloudClip::is_ready).ok_or_else(gone)?;
+    if which == Which::Original && clip.original_key.is_none() {
+        return Err(gone());
+    }
+    Ok(play_file(&app, &clip, which, &headers).await)
+}
+
+/// One of a clip's files, decrypted as it goes out, in the ranges asked for.
+pub async fn play_file(app: &App, clip: &CloudClip, which: Which, headers: &HeaderMap) -> Response {
+    let (key_name, plain) = match (which, &clip.web_key, clip.web_size, &clip.original_key, clip.original_size) {
+        (Which::Web, Some(k), Some(s), _, _) => (k.clone(), s as u64),
+        (Which::Original, _, _, Some(k), Some(s)) => (k.clone(), s as u64),
         _ => (clip.video_key.clone(), clip.video_size as u64),
     };
     let Ok(key) = key_of(app, clip) else { return StatusCode::BAD_GATEWAY.into_response() };
@@ -821,7 +1024,10 @@ pub async fn play(app: &App, clip: &CloudClip, original: bool, headers: &HeaderM
     let mut out = Response::new(Body::from_stream(body));
     *out.status_mut() = if asked.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
     let h = out.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+    // An original can be any container ffmpeg reads; what plays in browsers
+    // is MP4.
+    let kind = if which == Which::Original { "application/octet-stream" } else { "video/mp4" };
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(to - from + 1));
     if asked.is_some()
@@ -850,6 +1056,41 @@ mod tests {
             assert_eq!(byte_range(bad, 1000), None, "{bad}");
         }
         assert_eq!(byte_range("bytes=0-", 0), None);
+    }
+
+    #[test]
+    fn a_new_title_names_the_file_as_the_app_does() {
+        assert_eq!(
+            file_for_title("clip_2026-11-30_10-00-00 - Ace.mp4", "Clutch 1v3"),
+            "clip_2026-11-30_10-00-00 - Clutch 1v3.mp4"
+        );
+        assert_eq!(file_for_title("clip_2026-11-30_10-00-00.mp4", "Ace"), "clip_2026-11-30_10-00-00 - Ace.mp4");
+        assert_eq!(
+            file_for_title("recording_2026-11-30_10-00-00.mkv", "Run: 2/3?"),
+            "recording_2026-11-30_10-00-00 - Run 23.mkv"
+        );
+        assert_eq!(file_for_title("My edit.mp4", "Better name"), "Better name.mp4");
+        assert_eq!(file_for_title("clip_not-a-time - x.mp4", "y"), "y.mp4");
+    }
+
+    #[test]
+    fn play_links_are_signed_for_one_file_until_a_time() {
+        let master = [7u8; 32];
+        let link = play_link(&master, "abc", Which::Video, 1_000);
+        let (path, query) = link.split_once('?').unwrap();
+        assert_eq!(path, "/v1/cloud/play/abc/video");
+        let until: i64 = query.split('&').find_map(|kv| kv.strip_prefix("until=")).unwrap().parse().unwrap();
+        assert_eq!(until, 1_000 + PLAY_LINK_LIFE);
+        let sig = query.split('&').find_map(|kv| kv.strip_prefix("sig=")).unwrap();
+        let tag = URL_SAFE_NO_PAD.decode(sig).unwrap();
+        assert!(play_signature(&master, "abc", Which::Video, until).verify_truncated_left(&tag).is_ok());
+        // Another file, another clip, another time, another key: no.
+        assert!(play_signature(&master, "abc", Which::Original, until).verify_truncated_left(&tag).is_err());
+        assert!(play_signature(&master, "abd", Which::Video, until).verify_truncated_left(&tag).is_err());
+        assert!(play_signature(&master, "abc", Which::Video, until + 1).verify_truncated_left(&tag).is_err());
+        assert!(play_signature(&[8u8; 32], "abc", Which::Video, until).verify_truncated_left(&tag).is_err());
+        assert_eq!(Which::of("original"), Some(Which::Original));
+        assert_eq!(Which::of("assets"), None);
     }
 
     #[test]

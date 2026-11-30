@@ -920,6 +920,11 @@ pub async fn cloud_rename(
             meta = json!({});
         }
         meta["title"] = json!(title);
+        // The file's named after it too, as the app names it: each computer
+        // renames its copy to match.
+        if let Some(file) = meta["file"].as_str().map(str::to_owned) {
+            meta["file"] = json!(crate::cloud::file_for_title(&file, title));
+        }
         crate::cloud::rename_meta(&app, &clip, &meta).await
     };
     match renamed.await {
