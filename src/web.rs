@@ -368,6 +368,13 @@ struct Config {
     yearly_saving: i64,
     /// Whether plans can be bought here now.
     buyable: bool,
+    /// How long a clip stays in Recently deleted, in days.
+    deleted_days: i32,
+    /// How long an unwatched link stays up without a plan, in days (`None`:
+    /// for good).
+    link_days: Option<i32>,
+    /// How long an emailed sign-in code works, in minutes.
+    code_minutes: i32,
 }
 
 #[derive(Serialize)]
@@ -391,6 +398,9 @@ pub async fn config(State(app): State<Arc<App>>) -> Response {
         plans: &PLANS,
         yearly_saving: billing::yearly_saving(),
         buyable: app.config.stripe.is_some(),
+        deleted_days: crate::db::cloud::DELETED_DAYS,
+        link_days: app.config.retention_days,
+        code_minutes: db::CODE_MINUTES,
     })
 }
 
@@ -481,7 +491,7 @@ pub async fn account(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             (email.is_some() || can_link).then_some(IdentityInfo { key: p.key(), name: p.name(), email, can_link })
         })
         .collect();
-    json(&AccountInfo {
+    let mut res = json(&AccountInfo {
         plan,
         plan_ended_at: rfc3339(a.plan_ended_at),
         manageable: a.stripe_customer_id.is_some(),
@@ -498,7 +508,14 @@ pub async fn account(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
         identities,
         links: clips.iter().filter(|c| c.is_ready()).count(),
         email: a.email,
-    })
+    });
+    // The page asks for this whenever it opens: the cookie gets its days
+    // again, as the session does while it's used (else someone in every
+    // day is signed out once the first ones run out).
+    if let Some(token) = cookie(&headers, SESSION) {
+        set_cookie(&app, &mut res, SESSION, &token, i64::from(db::WEB_SESSION_DAYS));
+    }
+    res
 }
 
 /// A desktop app's request to sign in: which computer it's on, while it's
@@ -735,8 +752,14 @@ pub async fn delete_account(app: &App, account: &Account) -> Result<(), String> 
     for clip in &clips {
         crate::cleanup::remove(app, clip).await?;
     }
+    // Its cloud storage too: the files, not only their rows (which go with
+    // the account, and would leave the files with nothing pointing at them).
+    let cloud = crate::db::cloud::of_account(&app.db, account.id).await.map_err(|e| e.to_string())?;
+    for clip in &cloud {
+        crate::cloud::purge(app, clip).await?;
+    }
     db::delete_account(&app.db, account.id).await.map_err(|e| e.to_string())?;
-    tracing::info!(account = account.id, clips = clips.len(), "account deleted");
+    tracing::info!(account = account.id, clips = clips.len(), cloud = cloud.len(), "account deleted");
     Ok(())
 }
 
@@ -796,6 +819,12 @@ pub struct VideoQuery {
     original: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct DownloadQuery {
+    /// The recording an edited clip was cut from, instead of the clip.
+    recording: Option<String>,
+}
+
 /// A clip to watch: its web copy, or `?original=1`, the clip itself.
 pub async fn cloud_video(
     State(app): State<Arc<App>>,
@@ -813,13 +842,19 @@ pub async fn cloud_video(
     }
 }
 
-/// The clip itself, to save.
-pub async fn cloud_download(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+/// The clip itself, to save (or `?recording=1`, the recording an edited clip
+/// was cut from).
+pub async fn cloud_download(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<DownloadQuery>,
+) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
         Err(res) => return res,
     };
-    match crate::cloud::download_file(&app, &account, &id, &headers).await {
+    match crate::cloud::download_file(&app, &account, &id, q.recording.is_some(), &headers).await {
         Ok(r) => own_file(r),
         Err(e) => e.into_response(),
     }
@@ -846,6 +881,32 @@ pub async fn cloud_link(State(app): State<Arc<App>>, headers: HeaderMap, Path(id
     };
     match crate::cloud::share(&app, &account, uploader, &id).await {
         Ok(l) => json(&l),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Stop sharing the clip: its link stops working (the clip stays).
+pub async fn cloud_unlink(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    let stopped = async {
+        let clip = crate::cloud::own(&app, &account, &id).await?;
+        if let Some(link) = crate::db::cloud::link_of(&app.db, &clip.id).await?
+            && let Some(shared) = crate::db::clip(&app.db, &link).await?
+        {
+            crate::cleanup::stop(&app, &shared, "unshared")
+                .await
+                .map_err(|e| crate::api::ApiError::internal("unshare", e))?;
+        }
+        Ok::<_, crate::api::ApiError>(())
+    };
+    match stopped.await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -889,17 +950,26 @@ pub async fn cloud_restore(State(app): State<Arc<App>>, headers: HeaderMap, Path
     }
 }
 
-#[derive(Deserialize)]
-pub struct NewName {
-    title: String,
+/// What the web app changes about a clip, each only if it's there.
+#[derive(Deserialize, Default)]
+pub struct ClipChange {
+    title: Option<String>,
+    /// Its game folder; empty: none ("Other").
+    folder: Option<String>,
+    /// The collections it's in, by name.
+    collections: Option<Vec<String>>,
+    /// Your markers, in seconds.
+    markers: Option<Vec<f64>>,
 }
 
-/// A new name for the clip: its title in its details (the rest as they are).
-pub async fn cloud_rename(
+/// A clip's details changed on the web: its name, folder, collections or
+/// markers (the rest as they are). Each computer follows, as it does a
+/// change made on another computer.
+pub async fn cloud_change(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(n): Json<NewName>,
+    Json(c): Json<ClipChange>,
 ) -> Response {
     if !from_us(&app, &headers) {
         return forbidden();
@@ -908,16 +978,29 @@ pub async fn cloud_rename(
         Ok(a) => a,
         Err(res) => return res,
     };
-    let title: String = n.title.chars().filter(|c| !c.is_control()).take(200).collect();
-    let title = title.trim();
-    if title.is_empty() {
-        return error(StatusCode::BAD_REQUEST, "Give it a name.");
-    }
-    let renamed = async {
+    let changed = async {
         let clip = crate::cloud::own(&app, &account, &id).await?;
         let mut meta = crate::cloud::meta_of(&app, &clip)?;
-        if !meta.is_object() {
-            meta = json!({});
+        apply_change(&mut meta, c, f64::from(clip.duration_ms) / 1000.0)
+            .map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))?;
+        crate::cloud::rename_meta(&app, &clip, &meta).await
+    };
+    match changed.await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Make `c` in a clip's details (`length`: its seconds), or say why not.
+fn apply_change(meta: &mut serde_json::Value, c: ClipChange, length: f64) -> Result<(), &'static str> {
+    if !meta.is_object() {
+        *meta = json!({});
+    }
+    if let Some(title) = c.title {
+        let title: String = title.chars().filter(|c| !c.is_control()).take(200).collect();
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Give it a name.");
         }
         meta["title"] = json!(title);
         // The file's named after it too, as the app names it: each computer
@@ -925,12 +1008,57 @@ pub async fn cloud_rename(
         if let Some(file) = meta["file"].as_str().map(str::to_owned) {
             meta["file"] = json!(crate::cloud::file_for_title(&file, title));
         }
-        crate::cloud::rename_meta(&app, &clip, &meta).await
-    };
-    match renamed.await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => e.into_response(),
     }
+    if let Some(folder) = c.folder {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            meta["folder"] = serde_json::Value::Null;
+            meta["game"] = serde_json::Value::Null;
+        } else {
+            if folder.chars().count() > 80 {
+                return Err("That folder name is too long.");
+            }
+            if folder
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+                || folder.ends_with('.')
+                || folder.starts_with('.')
+            {
+                return Err("A folder's name can't have / \\ : * ? \" < > | in it, or start or end with a dot.");
+            }
+            // A game's folder is named after it, as the app keeps them.
+            meta["folder"] = json!(folder);
+            meta["game"] = json!(folder);
+        }
+    }
+    if let Some(names) = c.collections {
+        let mut kept: Vec<String> = Vec::new();
+        for n in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            if n.chars().count() > 80 {
+                return Err("That collection name is too long.");
+            }
+            if !kept.iter().any(|k| k.to_lowercase() == n.to_lowercase()) {
+                kept.push(n.to_owned());
+            }
+        }
+        if kept.len() > 200 {
+            return Err("That's too many collections for one clip.");
+        }
+        meta["collections"] = json!(kept);
+    }
+    if let Some(mut marks) = c.markers {
+        marks.retain(|t| t.is_finite() && *t >= 0.0 && *t <= length + 1.0);
+        marks.sort_by(f64::total_cmp);
+        marks.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+        if marks.len() > 500 {
+            return Err("That's too many markers for one clip.");
+        }
+        if !meta["moments"].is_object() {
+            meta["moments"] = json!({ "kills": [], "markers": [] });
+        }
+        meta["moments"]["markers"] = json!(marks);
+    }
+    Ok(())
 }
 
 /// JSON asked for that isn't there.
@@ -953,7 +1081,10 @@ struct Dist;
 /// the right screen for the address itself.
 pub async fn files(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    // The page itself, asked for by name, is the page as any address gets
+    // it (its security headers, never kept).
     if !path.is_empty()
+        && path != "index.html"
         && let Some(file) = Dist::get(path)
     {
         let cache =
@@ -1007,6 +1138,36 @@ mod tests {
         for bad in ["//evil.example", "https://evil.example", "plans", "/\\evil.example", ""] {
             assert_eq!(safe_next(Some(bad)), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_change_from_the_web_is_made_in_the_details() {
+        let mut meta = json!({
+            "title": "Ace", "file": "clip_2026-11-30_10-00-00 - Ace.mp4", "folder": "CS2", "game": "CS2",
+            "collections": ["Best"], "moments": { "kills": [[3.0, "Headshot"]], "markers": [1.0] },
+        });
+        let change = ClipChange {
+            title: Some("Clutch".into()),
+            folder: Some("Valorant".into()),
+            collections: Some(vec!["Best".into(), " best ".into(), "Funny".into(), "".into()]),
+            markers: Some(vec![9.0, 2.0, 2.01, -1.0, f64::NAN, 99.0]),
+        };
+        apply_change(&mut meta, change, 10.0).unwrap();
+        assert_eq!(meta["file"], "clip_2026-11-30_10-00-00 - Clutch.mp4");
+        assert_eq!((meta["folder"].as_str(), meta["game"].as_str()), (Some("Valorant"), Some("Valorant")));
+        assert_eq!(meta["collections"], json!(["Best", "Funny"]));
+        assert_eq!(meta["moments"]["markers"], json!([2.0, 9.0]));
+        // Kills stay, and what wasn't asked for isn't touched.
+        assert_eq!(meta["moments"]["kills"], json!([[3.0, "Headshot"]]));
+        apply_change(&mut meta, ClipChange { folder: Some(" ".into()), ..ClipChange::default() }, 10.0).unwrap();
+        assert!(meta["folder"].is_null() && meta["game"].is_null() && meta["title"] == "Clutch");
+        for bad in ["a/b", ".hidden", "trailing.", "x:y"] {
+            let c = ClipChange { folder: Some(bad.into()), ..ClipChange::default() };
+            assert!(apply_change(&mut meta, c, 10.0).is_err(), "{bad}");
+        }
+        assert!(
+            apply_change(&mut meta, ClipChange { title: Some(" ".into()), ..ClipChange::default() }, 10.0).is_err()
+        );
     }
 
     #[test]

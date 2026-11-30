@@ -166,8 +166,9 @@ pub struct Listed {
     has_thumb: bool,
     /// In Recently deleted since then.
     deleted_at: Option<String>,
-    /// Its share link, if it has one.
+    /// Its share link, if it has one, and how often it's been watched.
     link: Option<String>,
+    link_views: Option<i64>,
     /// Its details, as the app sent them (its owner's to see): where it goes
     /// in the library, its collections and markers.
     meta: serde_json::Value,
@@ -472,7 +473,12 @@ pub async fn complete(
 async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>) -> Result<Listed, ApiError> {
     let meta = key_of(app, c).map(|k| open_meta(&k, c)).unwrap_or_default();
     let n = names(&meta);
-    let link = db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id));
+    let shared = match db::link_of(&app.db, &c.id).await? {
+        Some(id) => crate::db::clip(&app.db, &id).await?,
+        None => None,
+    };
+    let link = shared.as_ref().map(|s| app.link(&s.id));
+    let link_views = shared.as_ref().map(|s| s.views);
     Ok(Listed {
         id: c.id.clone(),
         state: c.state.clone(),
@@ -490,6 +496,7 @@ async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>) -> Result<Liste
         has_thumb: c.thumb_key.is_some(),
         deleted_at: rfc3339(c.deleted_at),
         link,
+        link_views,
         meta,
     })
 }
@@ -767,14 +774,25 @@ pub async fn stream(
 }
 
 /// The clip itself to save, decrypted on the way out, under its own file
-/// name (from its details).
-pub async fn download_file(app: &App, account: &Account, id: &str, headers: &HeaderMap) -> Result<Response, ApiError> {
+/// name (from its details); or (`recording`) the recording an edited clip
+/// was cut from, named after it.
+pub async fn download_file(
+    app: &App,
+    account: &Account,
+    id: &str,
+    recording: bool,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     let clip = own(app, account, id).await?;
     if !clip.is_ready() {
         return Err(ApiError::new(StatusCode::CONFLICT, "It's still uploading."));
     }
-    let mut res = play(app, &clip, true, headers).await;
+    if recording && clip.original_key.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "It isn't edited: it's the recording itself."));
+    }
+    let mut res = play_file(app, &clip, if recording { Which::Original } else { Which::Video }, headers).await;
     let name = file_name(&meta_of(app, &clip).unwrap_or_default());
+    let name = if recording { recording_name(&name) } else { name };
     if let Ok(v) = HeaderValue::from_str(&attachment(&name)) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
     }
@@ -790,6 +808,12 @@ fn file_name(meta: &serde_json::Value) -> String {
         if title.trim().is_empty() { "Clip.mp4".to_owned() } else { format!("{}.mp4", title.trim()) }
     });
     base.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '"')).collect()
+}
+
+/// The name an edited clip's recording is saved as: the clip's, marked.
+fn recording_name(clip: &str) -> String {
+    let (stem, ext) = clip.rsplit_once('.').unwrap_or((clip, "mp4"));
+    format!("{stem} (recording).{ext}")
 }
 
 /// `Content-Disposition` for saving as `name`: plain letters for old

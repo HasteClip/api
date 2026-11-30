@@ -148,11 +148,14 @@ async fn run() -> Result<(), String> {
         .route("/api/billing/manage", post(web::manage).layer(limits::layer(&calls)))
         .route("/api/cloud", get(web::cloud_storage))
         .route("/api/cloud/clips", get(web::cloud_clips))
-        .route("/api/cloud/clips/{id}", axum::routing::patch(web::cloud_rename).delete(web::cloud_delete))
+        .route("/api/cloud/clips/{id}", axum::routing::patch(web::cloud_change).delete(web::cloud_delete))
         .route("/api/cloud/clips/{id}/thumb", get(web::cloud_thumb))
         .route("/api/cloud/clips/{id}/video", get(web::cloud_video))
         .route("/api/cloud/clips/{id}/download", get(web::cloud_download))
-        .route("/api/cloud/clips/{id}/link", post(web::cloud_link).layer(limits::layer(&calls)))
+        .route(
+            "/api/cloud/clips/{id}/link",
+            post(web::cloud_link).delete(web::cloud_unlink).layer(limits::layer(&calls)),
+        )
         .route("/api/cloud/clips/{id}/restore", post(web::cloud_restore))
         .route("/api/{*rest}", axum::routing::any(web::no_such_api))
         .route("/authorize", get(web::authorize).layer(limits::layer(&calls)))
