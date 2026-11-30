@@ -385,7 +385,7 @@ const GLYPH: &[u8] = include_bytes!("../static/glyph.svg");
 
 /// Changes whenever the stylesheet does, so pages can ask for
 /// `style.css?v=…` and browsers keep it for a week.
-fn asset_version() -> &'static str {
+pub fn asset_version() -> &'static str {
     static V: LazyLock<String> = LazyLock::new(|| {
         let hash = Sha256::digest(STYLE);
         hash[..4].iter().map(|b| format!("{b:02x}")).collect()

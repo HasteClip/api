@@ -29,21 +29,21 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 
-use crate::db::{self, NewClip};
+use crate::db::{self, NewClip, accounts};
 use crate::hourly::Event;
 use crate::storage::{self, UPLOAD_LINK_LIFE};
-use crate::{App, cleanup, ids, video};
+use crate::{App, billing, cleanup, ids, video};
 
 /// An error the app can show as it is: `{"error": "…"}`.
 pub struct ApiError(StatusCode, String);
 
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self(status, message.into())
     }
 
     /// Our fault, logged; the app only hears that something went wrong.
-    fn internal(what: &str, e: impl std::fmt::Display) -> Self {
+    pub fn internal(what: &str, e: impl std::fmt::Display) -> Self {
         tracing::error!("{what}: {e}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side. Try again in a bit.")
     }
@@ -61,26 +61,38 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// The app making the request, from its token.
-pub struct Uploader(i64);
+/// The app making the request, from its token: an uploader's (an app
+/// that hasn't signed in), or a signed-in app's session, which shares as
+/// the uploader it was before it signed in. A signed-in app can deal with
+/// any of its account's clips, from any of its computers.
+pub struct Uploader {
+    id: i64,
+    account: Option<i64>,
+}
 
 impl FromRequestParts<Arc<App>> for Uploader {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, ApiError> {
         let unknown = || ApiError::new(StatusCode::UNAUTHORIZED, "This app isn't signed up to share clips.");
-        let token = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(unknown)?;
-        match db::uploader(&app.db, &ids::token_hash(token.trim())).await? {
-            Some((id, false)) => Ok(Self(id)),
-            Some((_, true)) => Err(ApiError::new(StatusCode::FORBIDDEN, "This app can't share clips anymore.")),
-            None => Err(unknown()),
+        let token = crate::account_api::bearer(parts).ok_or_else(unknown)?;
+        let hash = ids::token_hash(token);
+        match db::uploader(&app.db, &hash).await? {
+            Some((id, false, account)) => return Ok(Self { id, account }),
+            Some((_, true, _)) => return Err(banned()),
+            None => {}
+        }
+        let session = accounts::session(&app.db, &hash, "app").await?.ok_or_else(unknown)?;
+        let id = session.uploader_id.ok_or_else(unknown)?;
+        match db::uploader_banned(&app.db, id).await? {
+            false => Ok(Self { id, account: Some(session.account_id) }),
+            true => Err(banned()),
         }
     }
+}
+
+fn banned() -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, "This app can't share clips anymore.")
 }
 
 #[derive(Serialize)]
@@ -128,9 +140,9 @@ const MAX_DURATION_MS: i32 = 6 * 60 * 60 * 1000;
 const KEEP_REPLACED_SECS: f64 = 2.0 * 60.0 * 60.0;
 
 /// Whether a clip like `s` may be shared (or a shared one replaced by it):
-/// its size and details, and room for it among the uploader's, who has
-/// `freed` bytes more when it replaces one.
-async fn check(app: &App, uploader_id: i64, s: &Share, freed: i64) -> Result<(), ApiError> {
+/// its size and details, and room for it among the uploader's (or their
+/// account's), who has `freed` bytes more when it replaces one.
+async fn check(app: &App, uploader: &Uploader, s: &Share, freed: i64) -> Result<(), ApiError> {
     let limits = &app.config.limits;
     let bad = |m: &str| ApiError::new(StatusCode::BAD_REQUEST, m);
     if s.size < 1 {
@@ -155,14 +167,21 @@ async fn check(app: &App, uploader_id: i64, s: &Share, freed: i64) -> Result<(),
         return Err(bad("The thumbnail is too big."));
     }
 
-    let (used, today) = db::usage(&app.db, uploader_id).await?;
-    if used - freed + s.size > limits.uploader_bytes {
+    let (used, today, room) = match uploader.account {
+        Some(a) => {
+            let (used, today) = accounts::usage(&app.db, a).await?;
+            let plan = accounts::account(&app.db, a).await?.and_then(|a| a.plan().and_then(billing::plan));
+            (used, today, crate::account_api::link_room(app, plan))
+        }
+        None => {
+            let (used, today) = db::usage(&app.db, uploader.id).await?;
+            (used, today, limits.uploader_bytes)
+        }
+    };
+    if used - freed + s.size > room {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            format!(
-                "You've shared {} GB of clips, as much as you can. Unshare some to share more.",
-                limits.uploader_bytes >> 30
-            ),
+            format!("You've shared {}, as much as you can. Unshare some to share more.", gigabytes(room)),
         ));
     }
     // A new version isn't another clip.
@@ -177,10 +196,10 @@ async fn check(app: &App, uploader_id: i64, s: &Share, freed: i64) -> Result<(),
 
 pub async fn share(
     State(app): State<Arc<App>>,
-    Uploader(uploader_id): Uploader,
+    uploader: Uploader,
     Json(s): Json<Share>,
 ) -> Result<(StatusCode, Json<Upload>), ApiError> {
-    check(&app, uploader_id, &s, 0).await?;
+    check(&app, &uploader, &s, 0).await?;
     let id = ids::clip_id();
     let video_key = format!("clips/{id}/video.mp4");
     let thumb_key = s.thumb_size.map(|_| format!("clips/{id}/thumb.jpg"));
@@ -191,7 +210,7 @@ pub async fn share(
         &app.db,
         &NewClip {
             id: &id,
-            uploader_id,
+            uploader_id: uploader.id,
             video_key: &video_key,
             thumb_key: thumb_key.as_deref(),
             upload_id: &upload_id,
@@ -240,11 +259,11 @@ pub struct Shared {
 
 pub async fn complete(
     State(app): State<Arc<App>>,
-    Uploader(uploader_id): Uploader,
+    uploader: Uploader,
     Path(id): Path<String>,
     Json(c): Json<Complete>,
 ) -> Result<Json<Shared>, ApiError> {
-    let clip = own_clip(&app, uploader_id, &id).await?;
+    let clip = own_clip(&app, &uploader, &id).await?;
     let url = app.link(&clip.id);
     if clip.is_ready() {
         return Ok(Json(Shared { id: clip.id, url }));
@@ -298,11 +317,11 @@ pub struct Rename {
 
 pub async fn rename(
     State(app): State<Arc<App>>,
-    Uploader(uploader_id): Uploader,
+    uploader: Uploader,
     Path(id): Path<String>,
     Json(r): Json<Rename>,
 ) -> Result<StatusCode, ApiError> {
-    let clip = own_clip(&app, uploader_id, &id).await?;
+    let clip = own_clip(&app, &uploader, &id).await?;
     let title = clean(&r.title, 200).unwrap_or_else(|| "Clip".into());
     let game = r.game.as_deref().and_then(|g| clean(g, 100));
     db::set_names(&app.db, &clip.id, &title, game.as_deref()).await?;
@@ -313,15 +332,15 @@ pub async fn rename(
 /// files. One already on its way is dropped for this one.
 pub async fn replace(
     State(app): State<Arc<App>>,
-    Uploader(uploader_id): Uploader,
+    uploader: Uploader,
     Path(id): Path<String>,
     Json(s): Json<Share>,
 ) -> Result<(StatusCode, Json<Upload>), ApiError> {
-    let clip = own_clip(&app, uploader_id, &id).await?;
+    let clip = own_clip(&app, &uploader, &id).await?;
     if !clip.is_ready() {
         return Err(ApiError::new(StatusCode::CONFLICT, "It's still being shared. Try again once it's done."));
     }
-    check(&app, uploader_id, &s, clip.size).await?;
+    check(&app, &uploader, &s, clip.size).await?;
     if let Some(old) = db::replacement(&app.db, &clip.id).await? {
         cleanup::drop_replacement(&app, &old).await.map_err(|e| ApiError::internal("replace", e))?;
     }
@@ -336,7 +355,7 @@ pub async fn replace(
         &app.db,
         &NewClip {
             id: &clip.id,
-            uploader_id,
+            uploader_id: uploader.id,
             video_key: &video_key,
             thumb_key: thumb_key.as_deref(),
             upload_id: &upload_id,
@@ -374,11 +393,11 @@ pub async fn replace(
 /// The new version is uploaded: check it, and the link plays it from now on.
 pub async fn finish_replace(
     State(app): State<Arc<App>>,
-    Uploader(uploader_id): Uploader,
+    uploader: Uploader,
     Path(id): Path<String>,
     Json(c): Json<Complete>,
 ) -> Result<Json<Shared>, ApiError> {
-    let clip = own_clip(&app, uploader_id, &id).await?;
+    let clip = own_clip(&app, &uploader, &id).await?;
     let url = app.link(&clip.id);
     // Not 404: to the app that means the clip is gone.
     let Some(r) = db::replacement(&app.db, &clip.id).await? else {
@@ -420,10 +439,10 @@ pub async fn finish_replace(
 
 pub async fn unshare(
     State(app): State<Arc<App>>,
-    Uploader(uploader_id): Uploader,
+    uploader: Uploader,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let clip = own_clip(&app, uploader_id, &id).await?;
+    let clip = own_clip(&app, &uploader, &id).await?;
     cleanup::remove(&app, &clip).await.map_err(|e| ApiError::internal("unshare", e))?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -438,14 +457,46 @@ pub struct Listed {
     size: i64,
     views: i64,
     created_at: String,
+    /// When its link stops working unless someone watches it before then;
+    /// `None` when it never does (a plan, or no retention).
+    stops_at: Option<String>,
 }
 
-pub async fn list(State(app): State<Arc<App>>, Uploader(uploader_id): Uploader) -> Result<Json<Vec<Listed>>, ApiError> {
-    let clips = db::clips_of(&app.db, uploader_id).await?;
+/// When `clip`'s link stops working if nobody watches it: 90 days (the
+/// retention) after its last view, or after its account's plan ended if
+/// that was later. Never, with a plan.
+fn stops_at(app: &App, clip: &db::Clip, account: Option<&accounts::Account>) -> Option<time::OffsetDateTime> {
+    let days = app.config.retention_days?;
+    if !clip.is_ready() || account.is_some_and(|a| a.plan().is_some()) {
+        return None;
+    }
+    let seen = clip.last_viewed_at.or(clip.ready_at)?;
+    let from = match account.and_then(|a| a.plan_ended_at) {
+        Some(ended) if ended > seen => ended,
+        _ => seen,
+    };
+    Some(from + time::Duration::days(i64::from(days)))
+}
+
+/// `10 GB`, `500 GB`, `1 TB`, from bytes counted either way.
+fn gigabytes(bytes: i64) -> String {
+    if bytes % (1 << 30) == 0 {
+        return format!("{} GB", bytes >> 30);
+    }
+    crate::account_pages::storage(bytes)
+}
+
+pub async fn list(State(app): State<Arc<App>>, uploader: Uploader) -> Result<Json<Vec<Listed>>, ApiError> {
+    let (clips, account) = match uploader.account {
+        Some(a) => (db::clips_of_account(&app.db, a).await?, accounts::account(&app.db, a).await?),
+        None => (db::clips_of(&app.db, uploader.id).await?, None),
+    };
+    let stops = |c: &db::Clip| stops_at(&app, c, account.as_ref()).and_then(|t| t.format(&Rfc3339).ok());
     Ok(Json(
         clips
             .into_iter()
             .map(|c| Listed {
+                stops_at: stops(&c),
                 url: app.link(&c.id),
                 created_at: c.created_at.format(&Rfc3339).unwrap_or_default(),
                 id: c.id,
@@ -458,13 +509,21 @@ pub async fn list(State(app): State<Arc<App>>, Uploader(uploader_id): Uploader) 
     ))
 }
 
-/// The uploader's own clip `id`; someone else's is as good as not there.
-async fn own_clip(app: &App, uploader_id: i64, id: &str) -> Result<db::Clip, ApiError> {
+/// The uploader's own clip `id` (or their account's); someone else's is
+/// as good as not there.
+async fn own_clip(app: &App, uploader: &Uploader, id: &str) -> Result<db::Clip, ApiError> {
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "That clip isn't shared.");
     if !ids::is_clip_id(id) {
         return Err(not_found());
     }
-    db::clip(&app.db, id).await?.filter(|c| c.uploader_id == uploader_id).ok_or_else(not_found)
+    let clip = db::clip(&app.db, id).await?.ok_or_else(not_found)?;
+    if clip.uploader_id == uploader.id {
+        return Ok(clip);
+    }
+    match uploader.account {
+        Some(a) if accounts::uploader_account(&app.db, clip.uploader_id).await? == Some(a) => Ok(clip),
+        _ => Err(not_found()),
+    }
 }
 
 /// Whether a file starts like an MP4 (or MOV): a box, then `ftyp`.

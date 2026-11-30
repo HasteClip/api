@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block head %}
+<title>Your account · HasteClip</title>
+<meta name="robots" content="noindex">
+{% if waiting_for.is_some() %}<meta http-equiv="refresh" content="3">{% endif %}
+{% endblock %}
+{% block bar %}
+<form method="post" action="/sign-out"><button class="button quiet" type="submit">Sign out</button></form>
+{% endblock %}
+{% block main %}
+<div class="account">
+  <h1>Your account</h1>
+  <p class="lead">{{ email }}</p>
+  {% if let Some(n) = notice %}<p class="ok" role="status">{{ n }}</p>{% endif %}
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Plan</h2>
+      {% if let Some(name) = waiting_for %}
+      <span class="badge">Getting {{ name }} ready…</span>
+      {% else %}
+      <span class="badge{% if plan.warn %} warn{% endif %}">{{ plan.name }}</span>
+      {% endif %}
+    </div>
+    {% if let Some(name) = waiting_for %}
+    <p>Thanks! Stripe is finishing up. {{ name }} shows here in a moment, and in HasteClip on your computers.</p>
+    {% else %}
+    {% for line in plan.lines %}<p>{{ line }}</p>{% endfor %}
+    {% endif %}
+    <div class="row-actions">
+      {% if plan.name == "Free" %}<a class="button" href="/plans">See plans</a>{% endif %}
+      {% if plan.manage %}
+      <form method="post" action="/billing/manage"><button class="button quiet" type="submit">Manage plan</button></form>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Signed in</h2>
+    <ul class="rows">
+      {% for s in sessions %}
+      <li>
+        <div><strong>{{ s.name }}</strong><span>{{ s.detail }}</span></div>
+        <form method="post" action="/sessions/{{ s.id }}/sign-out">
+          <button class="button quiet small" type="submit">Sign out</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section class="panel">
+    <h2>Ways to sign in</h2>
+    <ul class="rows">
+      <li><div><strong>Email code</strong><span>{{ email }}</span></div></li>
+      {% for m in methods %}
+      <li>
+        {% if let Some(linked) = m.linked %}
+        <div><strong>{{ m.name }}</strong><span>{{ linked }}</span></div>
+        <form method="post" action="/unlink/{{ m.key }}"><button class="button quiet small" type="submit">Unlink</button></form>
+        {% else %}
+        <div><strong>{{ m.name }}</strong><span>Not linked</span></div>
+        {% if m.can_link %}<a class="button quiet small" href="/oauth/{{ m.key }}?link=1">Link {{ m.name }}</a>{% endif %}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <p class="fine danger-zone"><a href="/delete">Delete your account</a></p>
+</div>
+{% endblock %}

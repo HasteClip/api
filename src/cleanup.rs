@@ -64,6 +64,9 @@ pub fn spawn(app: Arc<App>) {
 }
 
 async fn sweep(app: &App) {
+    if let Err(e) = db::accounts::forget_expired(&app.db).await {
+        tracing::warn!("sweep: sign-ins: {e}");
+    }
     let stale = db::stale_uploads(&app.db).await;
     let unwatched = match app.config.retention_days {
         Some(days) => db::unwatched(&app.db, days).await,

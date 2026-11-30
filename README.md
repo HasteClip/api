@@ -1,6 +1,6 @@
 # HasteClip API
 
-Share links for [HasteClip](https://hasteclip.com) clips. In the app, **Share → Copy link** uploads a clip and copies a link like `https://clips.hasteclip.com/aB3xY9k2Qp`. The link opens a page with the clip, and plays the clip right in Discord and other chats.
+Share links for [HasteClip](https://hasteclip.com) clips, and HasteClip accounts and plans. In the app, **Share → Copy link** uploads a clip and copies a link like `https://clips.hasteclip.com/aB3xY9k2Qp`. The link opens a page with the clip, and plays the clip right in Discord and other chats.
 
 One Rust server ([axum](https://github.com/tokio-rs/axum)) does both jobs: it serves the pages at `clips.hasteclip.com` and the JSON API the app calls at `api.hasteclip.com`. Clips are stored in a private S3 bucket (Hetzner Object Storage) and everything else in Postgres.
 
@@ -15,6 +15,18 @@ One Rust server ([axum](https://github.com/tokio-rs/axum)) does both jobs: it se
 
 The bucket stays private. `clips.hasteclip.com/<id>.mp4` passes the video on from the bucket, and `.jpg` redirects to a bucket link that expires within two hours. That's why unsharing is final, and why storage can move without breaking links people have already posted. Cloudflare is in front of the server, and videos are sent with `CDN-Cache-Control: no-store` so it doesn't keep them: an unshared or removed clip stops playing at once.
 
+## Accounts and plans
+
+Sharing needs no account. An account is for a plan, and for links that follow you to every computer you sign in on. The account site is `account.hasteclip.com`, served by this same server (requests for that host go to the account pages; see `by_host` in `main.rs`), so its cookies are never sent to the share pages.
+
+**Signing in.** There are no passwords. You get a 6-digit code by email (the same email has a link, which signs in only the browser that asked for it; elsewhere it says to type the code), or you continue with Google or Discord. A code is one in a million a guess, so guesses are what's limited: five per code, ten a day per address across all its codes (then codes for it stop working until the next day, though the link still does), and only the newest code works, for 10 minutes. An address gets at most 6 codes an hour and 20 a day. Those sign in to the account with the same email address, but only when they say it's verified; after that they're known by their own id for you, not your email.
+
+**The app signs in through the browser** ([RFC 8252](https://www.rfc-editor.org/rfc/rfc8252)). It listens at `http://127.0.0.1:<port>/cb`, opens `account.hasteclip.com/authorize` with that address, a PKCE challenge and a state, and gets the browser back with a one-time code, which it trades at `POST /v1/auth/token` (with the secret behind the challenge, and its old uploader token) for its own token. That token works until it goes a year unused: nothing to refresh, and only the server can end it (signing out, or "Sign out" beside that computer on the account page). The clips it shared before join the account, and the old token stops working. A signed-in app shares with its token too; any of the account's computers can rename, update or unshare any of its links. See `auth.rs`.
+
+**Plans** are sold with [Stripe Checkout and Managed Payments](https://docs.stripe.com/payments/managed-payments): Stripe is the seller, so it handles sales tax and VAT and sends the receipts. The prices are in Stripe, found by lookup key (`plus_month`, `plus_year`, `pro_month`, `pro_year`); what each plan gives is in `billing.rs`. The app and the plans page ask for a Checkout page (`POST /v1/billing/checkout`) and open it in the browser; Stripe tells us how it went with webhooks (`POST /v1/billing/webhook`), and each time we fetch the subscription as it is and write that down. Changing plan, card or cancelling is in Stripe's customer portal (`POST /v1/billing/manage`). While there's a plan (paid, or a payment Stripe is still trying), links never stop working; when it ends, they get 90 days from then before the usual rule applies again.
+
+**Deleting an account** (on the account page) ends the plan at once, takes down every link it shared, and forgets everything about it.
+
 ## Privacy
 
 Nothing is stored about who watches or shares beyond:
@@ -24,6 +36,8 @@ Nothing is stored about who watches or shares beyond:
 - the hash of each app's token
 
 Rate limits key on IP addresses in memory only, and those addresses are never written down or logged. The pages have no scripts, cookies or analytics.
+
+For an account, we keep: its email address; for each signed-in app or browser, the hash of its token, what the account page calls it ("Mikael's MacBook Pro", "Firefox on Windows") and the day it was last used; the Google or Discord accounts linked to it (their id for you, and the email they gave); and, with a plan, Stripe's ids for you and your subscription, which plan, and when it renews or ends. Sign-in codes are kept as hashes, for a day. The account site has two cookies, both `HttpOnly`: the session, and a random one that ties an emailed sign-in link to the browser that asked for it. No scripts or analytics there either.
 
 Charts on the status page come from totals per hour (`hourly`): clips shared, pages opened, videos started, apps signed up, uploads refused and shared clips removed, and how many clips were up. Only how many, never who or which clip. The status page's own checks of the test clip aren't counted.
 
@@ -57,9 +71,22 @@ Everything comes from environment variables:
 | `MAX_CLIPS_PER_DAY` | `100` | Per app |
 | `RETENTION_DAYS` | `90` | Remove clips nobody has opened or played in this long (`0`: keep them until unshared) |
 | `REPORT_WEBHOOK` | | A Discord webhook that's told about every report |
+| `ACCOUNT_URL` | `https://account.hasteclip.com` | The account site. Its host must be one of this server's |
+| `RESEND_API_KEY` | | [Resend](https://resend.com), for sign-in emails. Without it, codes are written to the log (for running locally) |
+| `EMAIL_FROM` | `HasteClip <sign-in@hasteclip.com>` | Who sign-in emails are from (a domain verified in Resend) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | "Continue with Google" (a web OAuth client, redirect URI `<ACCOUNT_URL>/oauth/google/callback`). Without them, the button isn't there |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | | "Continue with Discord" (redirect `<ACCOUNT_URL>/oauth/discord/callback`) |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | | Stripe, for plans. Without them, the plans show but can't be bought |
+| `STRIPE_MANAGED_PAYMENTS` | `true` | `false` only to try Checkout on an account Managed Payments isn't on for yet |
 | `PORT` | `8080` | |
 
 ## Running it
+
+On your own computer, `scripts/dev.sh` runs it with a Postgres of its own (in `.dev/`, made the first time): the API and share pages at `http://localhost:8080`, the account site at `http://127.0.0.1:8080` (another host, as in production). Sign-in codes are written to the log instead of emailed. Point the app at it with `HASTECLIP_API=http://localhost:8080`. `scripts/dev.sh test` runs the tests.
+
+Settings of your own go in `.dev/env` (`export NAME=value` lines): a bucket to share clips to, and for plans, a Stripe sandbox's keys. For those, sign the Stripe CLI in to the sandbox (`stripe login`), run `scripts/stripe-setup.sh` once (the products, prices and portal), then keep `stripe listen --forward-to localhost:8080/v1/billing/webhook` running and put the `whsec_…` it prints in `.dev/env` as `STRIPE_WEBHOOK_SECRET`. Test card: `4242 4242 4242 4242`.
+
+By hand:
 
 ```sh
 export DATABASE_URL=postgres://… S3_BUCKET=hasteclip-clips-dev S3_ACCESS_KEY=… S3_SECRET_KEY=…
@@ -86,6 +113,8 @@ hasteclip-api dismiss <clip>   # close a clip's reports and keep it up
 ## Deploying
 
 Every push to `main` runs the tests. If they pass, it builds the image, publishes it as `ghcr.io/hasteclip/api`, and tells Coolify to deploy it (see `.github/workflows/ci.yml`).
+
+The account site needs `account.hasteclip.com` among the app's domains in Coolify (and in Cloudflare's DNS, like `api` and `clips`), `RESEND_API_KEY` with hasteclip.com verified in Resend, and for plans, Stripe's live keys and a webhook endpoint at `https://api.hasteclip.com/v1/billing/webhook` sending `checkout.session.completed` and `customer.subscription.*`.
 
 Pushes that change `status/` deploy the status page to Cloudflare and apply its D1 migrations (`.github/workflows/status.yml`, with the `CLOUDFLARE_API_TOKEN` secret and `CLOUDFLARE_ACCOUNT_ID` variable). By hand: `cd status && npm ci && npx wrangler deploy`.
 

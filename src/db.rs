@@ -4,6 +4,8 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
+pub mod accounts;
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Clip {
     pub id: String,
@@ -24,6 +26,7 @@ pub struct Clip {
     pub ready_at: Option<OffsetDateTime>,
     /// Goes up each time the clip is replaced by a new version.
     pub version: i32,
+    pub last_viewed_at: Option<OffsetDateTime>,
 }
 
 impl Clip {
@@ -56,7 +59,7 @@ macro_rules! clips {
     ($rest:literal) => {
         concat!(
             "select id, uploader_id, state, video_key, thumb_key, upload_id, size, thumb_size, duration_ms, ",
-            "width, height, title, game, views, created_at, ready_at, version from clips ",
+            "width, height, title, game, views, created_at, ready_at, version, last_viewed_at from clips ",
             $rest
         )
     };
@@ -69,12 +72,17 @@ pub async fn add_uploader(db: &PgPool, token_hash: &[u8]) -> sqlx::Result<i64> {
         .await
 }
 
-/// The uploader with this token: `(id, banned)`.
-pub async fn uploader(db: &PgPool, token_hash: &[u8]) -> sqlx::Result<Option<(i64, bool)>> {
-    sqlx::query_as("select id, banned_at is not null from uploaders where token_hash = $1")
+/// The uploader with this token: `(id, banned, account)`.
+pub async fn uploader(db: &PgPool, token_hash: &[u8]) -> sqlx::Result<Option<(i64, bool, Option<i64>)>> {
+    sqlx::query_as("select id, banned_at is not null, account_id from uploaders where token_hash = $1")
         .bind(token_hash)
         .fetch_optional(db)
         .await
+}
+
+/// Whether the uploader is banned.
+pub async fn uploader_banned(db: &PgPool, id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("select banned_at is not null from uploaders where id = $1").bind(id).fetch_one(db).await
 }
 
 /// What an uploader has shared: bytes in all their clips (finished or
@@ -119,6 +127,16 @@ pub async fn clip(db: &PgPool, id: &str) -> sqlx::Result<Option<Clip>> {
 /// The uploader's clips, newest first.
 pub async fn clips_of(db: &PgPool, uploader_id: i64) -> sqlx::Result<Vec<Clip>> {
     sqlx::query_as(clips!("where uploader_id = $1 order by created_at desc")).bind(uploader_id).fetch_all(db).await
+}
+
+/// An account's clips, from every computer it's signed in on, newest first.
+pub async fn clips_of_account(db: &PgPool, account_id: i64) -> sqlx::Result<Vec<Clip>> {
+    sqlx::query_as(clips!(
+        "where uploader_id in (select id from uploaders where account_id = $1) order by created_at desc"
+    ))
+    .bind(account_id)
+    .fetch_all(db)
+    .await
 }
 
 /// The clip is uploaded and checked: it can be watched. `has_thumb` false
@@ -274,10 +292,15 @@ pub async fn stale_uploads(db: &PgPool) -> sqlx::Result<Vec<Clip>> {
     .await
 }
 
-/// Clips nobody has opened or played for `days` days.
+/// Clips nobody has opened or played for `days` days. Not those of an
+/// account with a plan, whose links never stop working, nor of one whose
+/// plan ended less than `days` ago: their time starts when it ended.
 pub async fn unwatched(db: &PgPool, days: i32) -> sqlx::Result<Vec<Clip>> {
     sqlx::query_as(clips!(
         "where state = 'ready' and coalesce(last_viewed_at, ready_at) < now() - make_interval(days => $1) \
+         and uploader_id not in (select u.id from uploaders u join accounts a on a.id = u.account_id \
+         where (a.plan is not null and a.plan_status in ('active', 'trialing', 'past_due')) \
+         or a.plan_ended_at > now() - make_interval(days => $1)) \
          order by created_at limit 500"
     ))
     .bind(days)
@@ -487,10 +510,10 @@ mod tests {
     async fn tokens_find_their_uploader_and_bans_stick(db: PgPool) {
         let token = ids::token();
         let id = add_uploader(&db, &ids::token_hash(&token)).await.unwrap();
-        assert_eq!(uploader(&db, &ids::token_hash(&token)).await.unwrap(), Some((id, false)));
+        assert_eq!(uploader(&db, &ids::token_hash(&token)).await.unwrap(), Some((id, false, None)));
         assert_eq!(uploader(&db, &ids::token_hash("hct_nope")).await.unwrap(), None);
         ban(&db, id).await.unwrap();
-        assert_eq!(uploader(&db, &ids::token_hash(&token)).await.unwrap(), Some((id, true)));
+        assert_eq!(uploader(&db, &ids::token_hash(&token)).await.unwrap(), Some((id, true, None)));
     }
 
     #[sqlx::test]
@@ -560,6 +583,40 @@ mod tests {
         let mut old: Vec<String> = unwatched(&db, 90).await.unwrap().into_iter().map(|c| c.id).collect();
         old.sort();
         assert_eq!(old, ["neverseen0", "unwatched0"]);
+    }
+
+    #[sqlx::test]
+    async fn links_of_a_plan_never_expire_and_get_90_days_after_it(db: PgPool) {
+        let u = someone(&db).await;
+        let a = accounts::account_for_email(&db, "ana@example.com").await.unwrap();
+        sqlx::query("update uploaders set account_id = $1 where id = $2")
+            .bind(a.id)
+            .bind(u)
+            .execute(&db)
+            .await
+            .unwrap();
+        add_clip(&db, &new_clip("unwatched0", u, 1)).await.unwrap();
+        mark_ready(&db, "unwatched0", true).await.unwrap();
+        age(&db, "unwatched0", "ready_at", 200).await;
+        let swept = |db: PgPool| async move { unwatched(&db, 90).await.unwrap().len() };
+
+        // Signed in, no plan: as anyone's.
+        assert_eq!(swept(db.clone()).await, 1);
+        let plan = accounts::PlanState {
+            subscription_id: "sub_1",
+            plan: "plus",
+            interval: "month",
+            status: "active",
+            period_end: None,
+            cancels: false,
+        };
+        accounts::set_plan(&db, a.id, &plan).await.unwrap();
+        assert_eq!(swept(db.clone()).await, 0);
+        // The plan ends: 90 days from now, not from its last view.
+        accounts::set_plan(&db, a.id, &accounts::PlanState { status: "canceled", ..plan }).await.unwrap();
+        assert_eq!(swept(db.clone()).await, 0);
+        sqlx::query("update accounts set plan_ended_at = now() - interval '91 days'").execute(&db).await.unwrap();
+        assert_eq!(swept(db.clone()).await, 1);
     }
 
     #[sqlx::test]

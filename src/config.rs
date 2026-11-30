@@ -18,6 +18,42 @@ pub struct Config {
     pub retention_days: Option<i32>,
     /// A Discord webhook that hears about new reports.
     pub report_webhook: Option<String>,
+    /// Where people sign in and see their account, like
+    /// `https://account.hasteclip.com`: its own host, so its cookies are
+    /// never sent to the share pages (people's uploads).
+    pub account_url: String,
+    /// `account_url`'s host (and port, if it has one), which requests for
+    /// the account pages arrive at.
+    pub account_host: String,
+    /// Resend, for sign-in codes. Without it, codes are written to the log
+    /// instead (for running locally).
+    pub email: Option<Email>,
+    pub google: Option<OauthApp>,
+    pub discord: Option<OauthApp>,
+    /// Stripe, for paid plans. Without it, the plans show but can't be
+    /// bought.
+    pub stripe: Option<Stripe>,
+}
+
+pub struct Email {
+    pub resend_key: String,
+    /// Like `HasteClip <sign-in@hasteclip.com>`.
+    pub from: String,
+}
+
+/// An app registered with Google or Discord for "Continue with …".
+pub struct OauthApp {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+pub struct Stripe {
+    pub secret_key: String,
+    pub webhook_secret: String,
+    /// Stripe as the seller (it handles sales tax and VAT everywhere).
+    /// Off only for trying Checkout on an account that isn't approved for
+    /// it yet.
+    pub managed_payments: bool,
 }
 
 pub struct S3 {
@@ -40,6 +76,7 @@ impl Config {
         let region = optional("S3_REGION").unwrap_or_else(|| "fsn1".into());
         let endpoint = optional("S3_ENDPOINT").unwrap_or_else(|| format!("https://{region}.your-objectstorage.com"));
         let retention_days = number("RETENTION_DAYS", 90)?;
+        let account_url = url("ACCOUNT_URL", "https://account.hasteclip.com")?;
         Ok(Self {
             port: number("PORT", 8080)?,
             database_url: required("DATABASE_URL")?,
@@ -58,8 +95,44 @@ impl Config {
             },
             retention_days: (retention_days > 0).then_some(retention_days),
             report_webhook: optional("REPORT_WEBHOOK"),
+            account_host: host_of(&account_url)?,
+            account_url,
+            email: optional("RESEND_API_KEY").map(|resend_key| Email {
+                resend_key,
+                from: optional("EMAIL_FROM").unwrap_or_else(|| "HasteClip <sign-in@hasteclip.com>".into()),
+            }),
+            google: oauth_app("GOOGLE")?,
+            discord: oauth_app("DISCORD")?,
+            stripe: match optional("STRIPE_SECRET_KEY") {
+                Some(secret_key) => Some(Stripe {
+                    secret_key,
+                    webhook_secret: required("STRIPE_WEBHOOK_SECRET")?,
+                    managed_payments: optional("STRIPE_MANAGED_PAYMENTS").is_none_or(|v| v != "0" && v != "false"),
+                }),
+                None => None,
+            },
         })
     }
+}
+
+/// `<NAME>_CLIENT_ID` and `<NAME>_CLIENT_SECRET`, both or neither.
+fn oauth_app(name: &str) -> Result<Option<OauthApp>, String> {
+    match (optional(&format!("{name}_CLIENT_ID")), optional(&format!("{name}_CLIENT_SECRET"))) {
+        (Some(client_id), Some(client_secret)) => Ok(Some(OauthApp { client_id, client_secret })),
+        (None, None) => Ok(None),
+        _ => Err(format!("set both {name}_CLIENT_ID and {name}_CLIENT_SECRET, or neither")),
+    }
+}
+
+/// `https://account.hasteclip.com` → `account.hasteclip.com`;
+/// `http://127.0.0.1:8080` → `127.0.0.1:8080`.
+fn host_of(url: &str) -> Result<String, String> {
+    let u = Url::parse(url).map_err(|e| e.to_string())?;
+    let host = u.host_str().ok_or_else(|| format!("{url} has no host"))?;
+    Ok(match u.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
 
 fn optional(name: &str) -> Option<String> {
@@ -81,4 +154,15 @@ fn url(name: &str, default: &str) -> Result<String, String> {
     let v = optional(name).unwrap_or_else(|| default.into());
     Url::parse(&v).map_err(|e| format!("{name}: {e}"))?;
     Ok(v.trim_end_matches('/').to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_keep_their_port() {
+        assert_eq!(host_of("https://account.hasteclip.com").unwrap(), "account.hasteclip.com");
+        assert_eq!(host_of("http://127.0.0.1:8080").unwrap(), "127.0.0.1:8080");
+    }
 }
