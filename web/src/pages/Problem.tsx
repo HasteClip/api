@@ -2,7 +2,7 @@
 // an email's link, Google or Discord, or the desktop app's request).
 
 import { useLocation } from '../router'
-import { Notice } from '../ui'
+import { Notice } from '../shell/PublicShell'
 
 const PROVIDERS: Record<string, string> = { google: 'Google', discord: 'Discord' }
 

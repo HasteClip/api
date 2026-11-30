@@ -30,6 +30,11 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const get = <T>(path: string) => call<T>('GET', path)
 export const post = <T>(path: string, body?: unknown) => call<T>('POST', path, body)
+export const del = <T>(path: string) => call<T>('DELETE', path)
+export const patch = <T>(path: string, body?: unknown) => call<T>('PATCH', path, body)
+
+/** What an error says, for showing. */
+export const said = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export type Plan = { key: string; name: string; storage: number; month: number; year: number }
 
@@ -38,6 +43,12 @@ export type Config = {
   plans: Plan[]
   yearly_saving: number
   buyable: boolean
+  /** Days a clip stays in Recently deleted. */
+  deleted_days: number
+  /** Days an unwatched link stays up without a plan (`null`: for good). */
+  link_days: number | null
+  /** Minutes an emailed code works. */
+  code_minutes: number
 }
 
 export type Account = {
@@ -99,6 +110,27 @@ export type Storage = {
   kept_until: string | null
 }
 
+/** A clip's details, as the desktop app keeps them (and sent them). Parts
+ *  may be missing: older versions of the app sent less. */
+export type Meta = {
+  title?: string
+  game?: string | null
+  /** Its file's name (the app's card titles come from it). */
+  file?: string
+  /** Its game folder in the library; none: "Other". */
+  folder?: string | null
+  /** Its edit's id, when it's edited. */
+  edit_id?: string | null
+  moments?: {
+    /** Seconds before the end of the recording, and what it was. */
+    kills?: [number, string][]
+    /** Seconds into the recording. */
+    markers?: number[]
+  }
+  collections?: string[]
+  original?: { file: string; size: number } | null
+}
+
 /** A clip in the cloud, as listed. */
 export type CloudClip = {
   id: string
@@ -109,18 +141,43 @@ export type CloudClip = {
   duration_ms: number
   width: number
   height: number
+  /** Bytes it counts against the storage (its original too). */
   size: number
+  /** Of those, the recording an edited clip was cut from. */
+  original_size: number
   has_original: boolean
+  /** The clips it's a newer version of. */
+  replaced: string[]
   /** A smaller copy for watching: the clip itself is "Original quality". */
   has_web: boolean
   has_thumb: boolean
   /** In Recently deleted since then. */
   deleted_at: string | null
   link: string | null
+  link_views: number | null
+  meta: Meta | null
 }
 
-export const del = <T>(path: string) => call<T>('DELETE', path)
-export const patch = <T>(path: string, body?: unknown) => call<T>('PATCH', path, body)
+/** What the web changes about a clip. */
+export type ClipChange = {
+  title?: string
+  /** Its game folder; empty: none ("Other"). */
+  folder?: string
+  collections?: string[]
+  markers?: number[]
+}
 
-export const clipUrl = (id: string, what: 'thumb' | 'video' | 'download', original = false) =>
-  `/api/cloud/clips/${encodeURIComponent(id)}/${what}${original ? '?original=1' : ''}`
+const clipPath = (id: string) => `/api/cloud/clips/${encodeURIComponent(id)}`
+
+export const clipUrl = (id: string, what: 'thumb' | 'video' | 'download', opts: { original?: boolean; recording?: boolean } = {}) =>
+  `${clipPath(id)}/${what}${opts.original ? '?original=1' : opts.recording ? '?recording=1' : ''}`
+
+export const cloud = {
+  list: () => get<CloudClip[]>('/api/cloud/clips'),
+  storage: () => get<Storage>('/api/cloud'),
+  change: (id: string, c: ClipChange) => patch<void>(clipPath(id), c),
+  remove: (id: string, now = false) => del<void>(`${clipPath(id)}${now ? '?now=1' : ''}`),
+  restore: (id: string) => post<void>(`${clipPath(id)}/restore`),
+  share: (id: string) => post<{ id: string; url: string }>(`${clipPath(id)}/link`),
+  unshare: (id: string) => del<void>(`${clipPath(id)}/link`),
+}

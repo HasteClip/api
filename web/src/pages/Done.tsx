@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { getAccount } from '../api'
 import { useLocation } from '../router'
-import { Notice } from '../ui'
+import { Notice } from '../shell/PublicShell'
 
 export function Done() {
   const { query: q } = useLocation()

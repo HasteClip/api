@@ -1,0 +1,519 @@
+// What can be done to clips, the same from the library and the player: the
+// app's menus (rename, share, collections, move, download, delete) and the
+// dialogs they open. Changes show at once; deleting says so with Undo.
+
+import {
+  ArrowSquareOut,
+  Copy,
+  DownloadSimple,
+  FolderSimple,
+  FolderSimplePlus,
+  LinkSimple,
+  LinkSimpleBreak,
+  Monitor,
+  PencilSimple,
+  Play,
+  Trash,
+  CheckCircle,
+  WarningCircle,
+} from '@phosphor-icons/react'
+import { useMemo, useState } from 'react'
+import { said, type CloudClip } from '../api'
+import { count } from '../format'
+import { navigate, query } from '../router'
+import { useStore } from '../store'
+import { Button } from '../ui/Button'
+import { Dialog } from '../ui/Dialog'
+import type { MenuEntry } from '../ui/Menu'
+import { useToast } from '../ui/Toast'
+import { collectionNames, collectionsOf, filterPath, folderOf, gameFolders, isEdited, isLive, titleOf, type Filter } from './model'
+
+/** Collections made here and not filled yet (the cloud knows a collection
+ *  by its clips, so an empty one lives in this browser until it has one). */
+const PENDING = 'hasteclip:new-collections'
+
+export function pendingCollections(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(PENDING) ?? '[]') as string[]
+  } catch {
+    return []
+  }
+}
+
+export function setPendingCollections(names: string[]) {
+  try {
+    localStorage.setItem(PENDING, JSON.stringify(names))
+  } catch {
+    // Private windows: it shows until the page is closed.
+  }
+}
+
+type Dialogs =
+  | { kind: 'rename'; clip: CloudClip }
+  | { kind: 'collection'; ids: string[] }
+  | { kind: 'share'; clip: CloudClip }
+  | { kind: 'forget'; ids: string[] }
+  | null
+
+/** Save a file from this site, as a link clicked with "download" would. */
+function save(url: string) {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = ''
+  document.body.append(a)
+  a.click()
+  a.remove()
+}
+
+export function useClipActions(context?: { filter?: Filter; selecting?: boolean; onSelect?: (ids: string[]) => void }) {
+  const store = useStore()
+  const toast = useToast()
+  const [dialog, setDialog] = useState<Dialogs>(null)
+  const [pending, setPending] = useState(pendingCollections)
+  const live = useMemo(() => (store.clips ?? []).filter(isLive), [store.clips])
+  const folders = useMemo(() => gameFolders(live), [live])
+  const collections = useMemo(() => {
+    const names = collectionNames(live)
+    const extra = pending.filter((p) => !names.some((n) => n.toLowerCase() === p.toLowerCase()))
+    return [...names, ...extra].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  }, [live, pending])
+
+  const failed = (e: unknown) => toast({ icon: <WarningCircle size={18} weight="fill" />, text: said(e), error: true })
+
+  const forgetPending = (name: string) => {
+    const next = pendingCollections().filter((p) => p.toLowerCase() !== name.toLowerCase())
+    setPendingCollections(next)
+    setPending(next)
+  }
+
+  const moveTo = async (ids: string[], folder: string | null) => {
+    try {
+      await store.change(ids, () => ({ folder: folder ?? '' }))
+      toast({ icon: <FolderSimple size={18} />, text: `Moved to ${folder ?? 'Other'}` })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  const putIn = async (ids: string[], name: string, add: boolean) => {
+    const clips = live.filter((c) => ids.includes(c.id))
+    try {
+      await store.change(ids, (c) => {
+        const now = collectionsOf(c).filter((n) => n.toLowerCase() !== name.toLowerCase())
+        return { collections: add ? [...now, name] : now }
+      })
+      if (add) forgetPending(name)
+      toast({
+        icon: add ? <FolderSimplePlus size={18} /> : <FolderSimple size={18} />,
+        text: add
+          ? clips.length === 1
+            ? `Added to ${name}`
+            : `Added ${count(clips.length, 'clip')} to ${name}`
+          : clips.length === 1
+            ? `Removed from ${name}`
+            : `Removed ${count(clips.length, 'clip')} from ${name}`,
+      })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  const remove = async (ids: string[]) => {
+    try {
+      await store.remove(ids)
+      toast({
+        icon: <Trash size={18} />,
+        text: ids.length === 1 ? 'Moved to Recently deleted' : `Moved ${count(ids.length, 'clip')} to Recently deleted`,
+        action: { label: 'Undo', run: () => void store.restore(ids).catch(failed) },
+      })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  const restore = async (ids: string[]) => {
+    try {
+      await store.restore(ids)
+      toast({ icon: <CheckCircle size={18} />, text: ids.length === 1 ? 'Back in your clips' : `${count(ids.length, 'clip')} back in your clips` })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  const copyLink = async (clip: CloudClip) => {
+    try {
+      const url = clip.link ?? (await store.share(clip.id))
+      await navigator.clipboard.writeText(url)
+      toast({ icon: <LinkSimple size={18} />, text: 'Link copied' })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  const play = (clip: CloudClip) => {
+    const from = context?.filter
+    const inPath = from && from.kind !== 'all' ? filterPath(from) : null
+    navigate(`/clips/${encodeURIComponent(clip.id)}${query({ in: inPath })}`)
+  }
+
+  /** Add to collection ›: each collection (ticked when they're all in it),
+   *  then a new one. */
+  const collectionMenu = (ids: string[]): MenuEntry[] => {
+    const clips = live.filter((c) => ids.includes(c.id))
+    const inAll = (name: string) => clips.length > 0 && clips.every((c) => collectionsOf(c).some((x) => x.toLowerCase() === name.toLowerCase()))
+    return [
+      ...collections.map((name) => {
+        const all = inAll(name)
+        return { label: name, checked: all, onSelect: () => void putIn(ids, name, !all) }
+      }),
+      collections.length > 0 && 'sep',
+      { label: 'New collection…', icon: <FolderSimplePlus size={16} />, onSelect: () => setDialog({ kind: 'collection', ids }) },
+    ]
+  }
+
+  /** Move to ›: the game folders (theirs ticked), then Other. */
+  const moveMenu = (ids: string[]): MenuEntry[] => {
+    const here = live.filter((c) => ids.includes(c.id)).map(folderOf)
+    const sameFolder = here.length && here.every((x) => x === here[0]) ? here[0] : undefined
+    return [
+      { heading: 'Game folder' },
+      ...folders.map((name) => ({
+        label: name,
+        icon: name === 'Desktop' ? <Monitor size={16} /> : undefined,
+        checked: sameFolder === name,
+        disabled: sameFolder === name,
+        onSelect: () => void moveTo(ids, name),
+      })),
+      'sep',
+      { label: 'Other', checked: sameFolder === null, disabled: sameFolder === null, onSelect: () => void moveTo(ids, null) },
+    ]
+  }
+
+  /** Save clips to this computer, one after another. */
+  const download = (ids: string[]) =>
+    ids.forEach((id, i) => window.setTimeout(() => save(`/api/cloud/clips/${encodeURIComponent(id)}/download`), i * 400))
+
+  /** The menu for clips: one (a right-click, the player's ⋯) or several. */
+  const menuFor = (ids: string[], opts: { player?: boolean } = {}): MenuEntry[] => {
+    const clips = (store.clips ?? []).filter((c) => ids.includes(c.id))
+    if (!clips.length) return []
+    const n = clips.length
+    const one = n === 1 ? clips[0] : null
+    const f = context?.filter
+    if (clips.every((c) => !isLive(c))) {
+      return [
+        one && !opts.player && { label: 'Play', icon: <Play size={16} />, onSelect: () => play(one) },
+        { label: n === 1 ? 'Restore' : `Restore ${count(n, 'clip')}`, icon: <ArrowSquareOut size={16} />, onSelect: () => void restore(ids) },
+        'sep',
+        { label: n === 1 ? 'Delete now…' : `Delete ${count(n, 'clip')} now…`, icon: <Trash size={16} />, danger: true, onSelect: () => setDialog({ kind: 'forget', ids }) },
+      ]
+    }
+    const addLabel = n === 1 ? 'Add to collection' : `Add ${count(n, 'clip')} to collection`
+    return [
+      one && !opts.player && { label: 'Play', icon: <Play size={16} />, onSelect: () => play(one) },
+      one && { label: 'Rename…', icon: <PencilSimple size={16} />, keys: 'F2', onSelect: () => setDialog({ kind: 'rename', clip: one }) },
+      'sep',
+      one && {
+        label: 'Share',
+        icon: <LinkSimple size={16} />,
+        items: one.link
+          ? [
+              { label: 'Copy link', icon: <Copy size={16} />, onSelect: () => void copyLink(one) },
+              { label: 'Shared link…', icon: <LinkSimple size={16} />, onSelect: () => setDialog({ kind: 'share', clip: one }) },
+              { label: 'Stop sharing', icon: <LinkSimpleBreak size={16} />, onSelect: () => void unshare(one) },
+            ]
+          : [
+              { label: 'Share with a link…', icon: <LinkSimple size={16} />, onSelect: () => setDialog({ kind: 'share', clip: one }) },
+              { label: 'Copy a link', icon: <Copy size={16} />, onSelect: () => void copyLink(one) },
+            ],
+      },
+      { label: addLabel, icon: <FolderSimplePlus size={16} />, items: collectionMenu(ids) },
+      f?.kind === 'collection' && {
+        label: n === 1 ? `Remove from ${f.name}` : `Remove ${count(n, 'clip')} from ${f.name}`,
+        icon: <FolderSimple size={16} />,
+        onSelect: () => void putIn(ids, f.name, false),
+      },
+      folders.length > 0 && { label: n === 1 ? 'Move to' : `Move ${count(n, 'clip')} to`, icon: <FolderSimple size={16} />, items: moveMenu(ids) },
+      'sep',
+      {
+        label: n === 1 ? 'Download' : `Download ${count(n, 'clip')}`,
+        icon: <DownloadSimple size={16} />,
+        onSelect: () => download(ids),
+      },
+      one &&
+        isEdited(one) &&
+        one.original_size > 0 && {
+          label: 'Download the recording',
+          icon: <DownloadSimple size={16} />,
+          onSelect: () => save(`/api/cloud/clips/${encodeURIComponent(one.id)}/download?recording=1`),
+        },
+      context?.onSelect && !opts.player && { label: context.selecting ? 'Deselect' : 'Select', onSelect: () => context.onSelect?.(ids) },
+      'sep',
+      { label: n === 1 ? 'Delete' : `Delete ${count(n, 'clip')}`, icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: () => void remove(ids) },
+    ]
+  }
+
+  const unshare = async (clip: CloudClip) => {
+    try {
+      await store.unshare(clip.id)
+      toast({ icon: <LinkSimpleBreak size={18} />, text: 'Stopped sharing. Its link doesn’t work anymore' })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  const element = (
+    <>
+      {dialog?.kind === 'rename' && <RenameDialog clip={dialog.clip} onClose={() => setDialog(null)} onFailed={failed} />}
+      {dialog?.kind === 'collection' && (
+        <NewCollectionDialog
+          ids={dialog.ids}
+          existing={collections}
+          onClose={() => setDialog(null)}
+          onMade={(name) => {
+            if (dialog.ids.length) void putIn(dialog.ids, name, true)
+            else {
+              const next = [...pendingCollections(), name]
+              setPendingCollections(next)
+              setPending(next)
+              navigate(`/collections/${encodeURIComponent(name)}`)
+            }
+          }}
+        />
+      )}
+      {dialog?.kind === 'share' && (
+        <ShareDialog clipId={dialog.clip.id} onClose={() => setDialog(null)} onUnshare={(c) => void unshare(c)} onFailed={failed} />
+      )}
+      {dialog?.kind === 'forget' && (
+        <Dialog
+          title={dialog.ids.length === 1 ? 'Delete it for good?' : `Delete ${count(dialog.ids.length, 'clip')} for good?`}
+          text="It can’t be undone: the clip is gone from your cloud storage, and any link to it stops working."
+          onClose={() => setDialog(null)}
+          onSubmit={() => {
+            const ids = dialog.ids
+            setDialog(null)
+            store.deleteNow(ids).then(
+              () => toast({ icon: <Trash size={18} />, text: ids.length === 1 ? 'Deleted for good' : `Deleted ${count(ids.length, 'clip')} for good` }),
+              failed,
+            )
+          }}
+          buttons={
+            <>
+              <Button onClick={() => setDialog(null)}>Cancel</Button>
+              <Button kind="danger" type="submit">
+                Delete for good
+              </Button>
+            </>
+          }
+        />
+      )}
+    </>
+  )
+
+  return {
+    element,
+    folders,
+    collections,
+    menuFor,
+    collectionMenu,
+    moveMenu,
+    download,
+    play,
+    remove,
+    restore,
+    moveTo,
+    putIn,
+    copyLink,
+    forgetPending,
+    rename: (clip: CloudClip) => setDialog({ kind: 'rename', clip }),
+    share: (clip: CloudClip) => setDialog({ kind: 'share', clip }),
+    newCollection: (ids: string[]) => setDialog({ kind: 'collection', ids }),
+    forget: (ids: string[]) => setDialog({ kind: 'forget', ids }),
+  }
+}
+
+
+function RenameDialog({ clip, onClose, onFailed }: { clip: CloudClip; onClose: () => void; onFailed: (e: unknown) => void }) {
+  const store = useStore()
+  const [name, setName] = useState(titleOf(clip))
+  const [error, setError] = useState('')
+  const submit = async () => {
+    const title = name.trim()
+    if (!title) return setError('Give the clip a name.')
+    if (title === titleOf(clip)) return onClose()
+    onClose()
+    await store.change([clip.id], () => ({ title })).catch(onFailed)
+  }
+  return (
+    <Dialog
+      title="Rename clip"
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      buttons={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" type="submit">
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <input
+        className="input"
+        value={name}
+        maxLength={200}
+        onChange={(e) => {
+          setName(e.target.value)
+          setError('')
+        }}
+        onFocus={(e) => e.currentTarget.select()}
+        aria-label="Name"
+        spellCheck={false}
+      />
+      {error && <p className="error">{error}</p>}
+    </Dialog>
+  )
+}
+
+function NewCollectionDialog({
+  ids,
+  existing,
+  onClose,
+  onMade,
+}: {
+  ids: string[]
+  existing: string[]
+  onClose: () => void
+  onMade: (name: string) => void
+}) {
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+  const submit = () => {
+    const n = name.trim()
+    if (!n) return setError('Give the collection a name.')
+    if ([...n].length > 80) return setError('That name is too long.')
+    if (existing.some((e) => e.toLowerCase() === n.toLowerCase())) return setError('You already have a collection with that name.')
+    onClose()
+    onMade(n)
+  }
+  const label = ids.length === 0 ? 'Create' : ids.length === 1 ? 'Create and add the clip' : `Create and add ${count(ids.length, 'clip')}`
+  return (
+    <Dialog
+      title="New collection"
+      onClose={onClose}
+      onSubmit={submit}
+      buttons={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" type="submit">
+            {label}
+          </Button>
+        </>
+      }
+    >
+      <input
+        className="input"
+        value={name}
+        placeholder="Like “Best of the week”"
+        maxLength={120}
+        onChange={(e) => {
+          setName(e.target.value)
+          setError('')
+        }}
+        aria-label="Name"
+      />
+      {error && <p className="error">{error}</p>}
+    </Dialog>
+  )
+}
+
+function ShareDialog({
+  clipId,
+  onClose,
+  onUnshare,
+  onFailed,
+}: {
+  clipId: string
+  onClose: () => void
+  onUnshare: (c: CloudClip) => void
+  onFailed: (e: unknown) => void
+}) {
+  const store = useStore()
+  const toast = useToast()
+  const clip = store.clips?.find((c) => c.id === clipId)
+  const [busy, setBusy] = useState(false)
+  if (!clip) return null
+  const plan = store.account?.plan
+  const lasting = plan ? 'It never stops working while you have a plan.' : 'It keeps working as long as someone watches it every 90 days.'
+  const make = async () => {
+    setBusy(true)
+    try {
+      const url = await store.share(clip.id)
+      await navigator.clipboard.writeText(url).catch(() => {})
+      toast({ icon: <LinkSimple size={18} />, text: 'Link made and copied' })
+    } catch (e) {
+      onFailed(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const copy = async () => {
+    if (!clip.link) return
+    await navigator.clipboard.writeText(clip.link).catch(() => {})
+    toast({ icon: <LinkSimple size={18} />, text: 'Link copied' })
+  }
+  const views = clip.link_views ?? 0
+  return (
+    <Dialog
+      title={clip.link ? 'Shared with a link' : 'Share with a link'}
+      text={
+        clip.link ? (
+          <p>
+            Anyone with the link can watch {titleOf(clip)}. {views === 0 ? 'Nobody’s watched it yet.' : `Watched ${count(views, 'time')}.`}
+          </p>
+        ) : (
+          <p>Anyone with the link can watch it, without an account. {lasting}</p>
+        )
+      }
+      onClose={onClose}
+      width={440}
+      buttons={
+        clip.link ? (
+          <>
+            <Button
+              kind="ghost"
+              icon={<LinkSimpleBreak size={16} />}
+              onClick={() => {
+                onClose()
+                onUnshare(clip)
+              }}
+              style={{ marginRight: 'auto' }}
+            >
+              Stop sharing
+            </Button>
+            <Button onClick={onClose}>Done</Button>
+            <Button kind="primary" icon={<Copy size={16} />} onClick={() => void copy()} data-autofocus>
+              Copy link
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button kind="primary" icon={<LinkSimple size={16} />} onClick={() => void make()} disabled={busy} data-autofocus>
+              Make a link
+            </Button>
+          </>
+        )
+      }
+    >
+      {clip.link && (
+        <div className="share-link">
+          <input className="input tnum" value={clip.link} readOnly onFocus={(e) => e.currentTarget.select()} aria-label="Link" />
+          <a className="btn icon-only ghost" href={clip.link} target="_blank" rel="noreferrer" aria-label="Open the link">
+            <ArrowSquareOut size={16} />
+          </a>
+        </div>
+      )}
+    </Dialog>
+  )
+}

@@ -4,7 +4,8 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { go, post } from '../api'
 import { Link, navigate, query, useLocation } from '../router'
-import { ErrorText, Page } from '../ui'
+import { PublicShell as Page } from '../shell/PublicShell'
+import { ErrorText } from './common'
 
 export function Code() {
   const { query: q } = useLocation()
@@ -71,7 +72,7 @@ export function Code() {
             Code
             <input
               ref={input}
-              className="code"
+              className="input big code-input"
               name="code"
               value={code}
               onChange={(e) => typed(e.target.value)}
@@ -84,13 +85,13 @@ export function Code() {
             />
           </label>
           <ErrorText>{error}</ErrorText>
-          <button className="button wide" type="submit" disabled={busy || code.length < 6}>
+          <button className="btn primary wide" type="submit" disabled={busy || code.length < 6}>
             Sign in
           </button>
         </form>
         <p className="fine">
           Didn’t get it? Look in spam, or{' '}
-          <button className="link" type="button" onClick={resend}>
+          <button className="link-button" type="button" onClick={resend}>
             send a new code
           </button>
           .{' '}

@@ -70,6 +70,47 @@ export function dayHeading(d: Date, now = new Date()) {
   return d.toLocaleDateString('en-GB', opts).replace(',', '')
 }
 
+/** A clip's size as the app's cards show it (binary units, as the
+ *  computer's own): `1.4 GB`, `312 MB`, `48 KB`. */
+export function clipSize(n: number) {
+  const kb = 1024
+  const mb = kb * 1024
+  const gb = mb * 1024
+  if (n >= gb) return `${(n / gb).toFixed(1)} GB`
+  if (n >= mb) return `${Math.round(n / mb)} MB`
+  if (n >= kb) return `${Math.round(n / kb)} KB`
+  return `${n} bytes`
+}
+
+/** A moment in a clip, as the player says it: `1:47.62`. */
+export function timecode(secs: number) {
+  const s = Math.max(secs, 0)
+  const m = Math.floor(s / 60)
+  const rest = s - m * 60
+  const whole = Math.floor(rest)
+  const hundredths = Math.min(Math.floor((rest - whole) * 100), 99)
+  return `${m}:${String(whole).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`
+}
+
+/** A ruler's label: `0:05`, `1:30`. */
+export function shortTime(secs: number) {
+  const s = Math.round(Math.max(secs, 0))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** `Saved 16 October at 14:51`. */
+export function savedAt(iso: string) {
+  const d = new Date(iso)
+  const day = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  return `Saved ${day} at ${time}`
+}
+
+/** `1 clip`, `5 clips`. */
+export function count(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`
+}
+
 /** The local day of a time, as a key: `2026-11-30`. */
 export function dayKey(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`

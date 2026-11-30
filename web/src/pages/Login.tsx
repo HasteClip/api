@@ -5,7 +5,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, getAccount, getConfig, get, post, type Config } from '../api'
 import { navigate, query, useLocation } from '../router'
-import { ErrorText, Loading, Notice, Page } from '../ui'
+import { Notice, PublicShell as Page } from '../shell/PublicShell'
+import { ErrorText, Loading } from './common'
 
 export function Login() {
   const { query: q } = useLocation()
@@ -56,6 +57,14 @@ export function Login() {
     }
   }
 
+  if (q.has('deleted'))
+    return (
+      <Notice
+        title="Your account is deleted"
+        text="Its plan, its clips in the cloud, its links and its sign-ins are gone. HasteClip on your computers keeps working, signed out."
+        button={{ label: 'HasteClip', href: 'https://hasteclip.com' }}
+      />
+    )
   if (expired) return <Notice title="Sign-in took too long" text="Go back to HasteClip and click Sign in again." />
   if (!ready) return <Loading />
   const carry = query({ r, next })
@@ -74,7 +83,7 @@ export function Login() {
           <>
             <div className="providers">
               {config.providers.map((p) => (
-                <a key={p.key} className="button quiet wide" href={`/oauth/${p.key}${carry}`}>
+                <a key={p.key} className="btn wide" href={`/oauth/${p.key}${carry}`}>
                   Continue with {p.name}
                 </a>
               ))}
@@ -87,7 +96,7 @@ export function Login() {
         <form className="stack" onSubmit={send}>
           <label className="field">
             Email
-            <input
+            <input className="input big"
               type="email"
               name="email"
               value={email}
@@ -99,7 +108,7 @@ export function Login() {
             />
           </label>
           <ErrorText>{error}</ErrorText>
-          <button className="button wide" type="submit" disabled={sending}>
+          <button className="btn primary wide" type="submit" disabled={sending}>
             Email me a code
           </button>
         </form>

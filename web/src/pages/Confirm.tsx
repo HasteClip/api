@@ -4,7 +4,8 @@
 import { useEffect, useState } from 'react'
 import { ApiError, get, getAccount, go, post } from '../api'
 import { navigate, query } from '../router'
-import { ErrorText, Loading, Notice, Page } from '../ui'
+import { Notice, PublicShell as Page } from '../shell/PublicShell'
+import { ErrorText, Loading } from './common'
 
 export function Confirm({ id }: { id: string }) {
   const [device, setDevice] = useState<string | null>(null)
@@ -54,14 +55,14 @@ export function Confirm({ id }: { id: string }) {
           HasteClip on <strong>{device}</strong> will be signed in as <strong>{email}</strong>.
         </p>
         <div className="stack">
-          <button className="button wide" type="button" onClick={allow} disabled={busy}>
+          <button className="btn primary wide" type="button" onClick={allow} disabled={busy}>
             Sign in
           </button>
           <ErrorText>{error}</ErrorText>
         </div>
         <p className="fine">
           Not you?{' '}
-          <button className="link" type="button" onClick={another}>
+          <button className="link-button" type="button" onClick={another}>
             Use another account
           </button>
         </p>

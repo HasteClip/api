@@ -1,0 +1,380 @@
+/* The app's controls (`ui_kit.rs`): buttons, fields, menus, dialogs,
+   tooltips and toasts. */
+
+/* Buttons. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--control);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease),
+    opacity var(--t-hover) var(--ease);
+}
+.btn:hover {
+  background: var(--control-h);
+}
+.btn.primary {
+  background: var(--primary);
+  color: var(--primary-fg);
+}
+.btn.primary:hover {
+  background: color-mix(in srgb, var(--primary) 88%, var(--base));
+}
+.btn.ghost {
+  background: transparent;
+  color: var(--text2);
+}
+.btn.ghost:hover {
+  background: var(--sel);
+  color: var(--text);
+}
+.btn.danger {
+  background: var(--danger);
+  color: #fff;
+}
+.btn.danger:hover {
+  background: color-mix(in srgb, var(--danger) 88%, #000);
+}
+.btn.small {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.btn.icon-only {
+  width: 30px;
+  padding: 0;
+}
+.btn.small.icon-only {
+  width: 26px;
+}
+.btn.wide {
+  width: 100%;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn:disabled:hover {
+  background: var(--control);
+}
+.btn.ghost:disabled:hover {
+  background: transparent;
+}
+.btn svg {
+  flex: none;
+}
+.btn.on {
+  background: var(--seg-on);
+  color: var(--text);
+}
+
+/* Text fields. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text2);
+}
+.input {
+  height: 30px;
+  width: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--control);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 400;
+  box-shadow: inset 0 0 0 1.5px transparent;
+  transition:
+    background var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease);
+}
+.input:hover {
+  background: var(--control-h);
+}
+.input:focus {
+  box-shadow: inset 0 0 0 1.5px var(--text2);
+  background: var(--control);
+}
+.input::placeholder {
+  color: var(--text3);
+}
+.input.big {
+  height: 38px;
+  font-size: 15px;
+}
+
+/* Tooltips. */
+.tip {
+  position: fixed;
+  z-index: 60;
+  transform: translate(-50%, -100%);
+  max-width: 280px;
+  padding: 5px 8px;
+  border-radius: var(--r-control);
+  background: var(--pop);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  pointer-events: none;
+  animation: fade-in var(--t-hover) var(--ease);
+}
+.tip.below {
+  transform: translate(-50%, 0);
+}
+.tip-keys {
+  color: var(--text3);
+}
+
+/* Menus. */
+.menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 200px;
+  max-width: 320px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--r-card);
+  background: var(--pop);
+  box-shadow: var(--shadow-pop);
+  animation: menu-in var(--t-hover) var(--ease);
+}
+.menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.menu-row.active {
+  background: var(--sel);
+}
+@media (prefers-color-scheme: light) {
+  .menu-row.active {
+    background: var(--control);
+  }
+}
+.menu-row.danger {
+  color: var(--danger);
+}
+.menu-row:disabled {
+  color: var(--text3);
+  cursor: default;
+}
+.menu-icon {
+  display: inline-flex;
+  width: 18px;
+  justify-content: center;
+  color: var(--text2);
+}
+.menu-row.danger .menu-icon {
+  color: var(--danger);
+}
+.menu-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-keys {
+  color: var(--text3);
+  font-size: 12.5px;
+}
+.menu-more {
+  color: var(--text3);
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+.menu-heading {
+  padding: 6px 8px 2px 32px;
+  color: var(--text3);
+  font-size: 12px;
+}
+.menu-note {
+  padding: 4px 8px 6px 32px;
+  color: var(--text3);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+/* Dialogs. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--scrim);
+  animation: fade-in var(--t-move) var(--ease);
+}
+.dialog {
+  max-width: 100%;
+  padding: 20px;
+  border-radius: var(--r-dialog);
+  background: var(--pop);
+  box-shadow: var(--shadow-pop);
+  animation: rise-in var(--t-in) var(--ease);
+}
+.dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.dialog-text {
+  color: var(--text2);
+  margin-bottom: 14px;
+}
+.dialog-text p + p {
+  margin-top: 8px;
+}
+.dialog .field + .error,
+.dialog .input + .error {
+  margin-top: 8px;
+}
+.dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+/* Toasts. */
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--r-card);
+  background: var(--pop);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+  animation: rise-in var(--t-in) var(--ease);
+}
+.toast-icon {
+  display: inline-flex;
+  color: var(--text2);
+}
+.toast.error .toast-icon {
+  color: var(--danger);
+}
+.toast-text {
+  padding-right: 6px;
+}
+.toast-action {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--control);
+  font-weight: 500;
+  cursor: pointer;
+}
+.toast-action:hover {
+  background: var(--control-h);
+}
+
+/* Pills on pictures (lengths, Shared). */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: rgb(0 0 0 / 0.62);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  backdrop-filter: blur(6px);
+}
+
+/* Words that say something went wrong, or right. */
+.error {
+  color: var(--danger);
+  font-size: 13px;
+}
+.ok {
+  color: var(--text2);
+  font-size: 13px;
+}
+
+/* A bar that fills (storage). */
+.meter {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--control);
+  overflow: hidden;
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--text);
+  transition: width var(--t-in) var(--ease);
+}
+.meter.warn > span {
+  background: var(--warn);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
