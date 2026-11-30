@@ -107,6 +107,16 @@ pub struct MyPlan {
     cancels: bool,
     /// The last payment failed and Stripe is still trying.
     past_due: bool,
+    /// A change waiting for the end of what's paid for.
+    next: Option<NextPlan>,
+}
+
+#[derive(Serialize)]
+pub struct NextPlan {
+    key: &'static str,
+    name: &'static str,
+    interval: String,
+    at: String,
 }
 
 #[derive(Serialize)]
@@ -135,6 +145,12 @@ pub async fn me(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Me>,
             period_end: rfc3339(a.plan_period_end),
             cancels: a.plan_cancels,
             past_due: a.plan_status.as_deref() == Some("past_due"),
+            next: a.plan_next.as_deref().and_then(billing::plan).zip(a.plan_next_at).map(|(n, at)| NextPlan {
+                key: n.key,
+                name: n.name,
+                interval: a.plan_next_interval.clone().unwrap_or_default(),
+                at: rfc3339(Some(at)).unwrap_or_default(),
+            }),
         }),
         links: MyLinks { used, limit: link_room(&app, plan), never_expire: plan.is_some() },
         manageable: a.stripe_customer_id.is_some(),
@@ -178,6 +194,24 @@ pub async fn checkout(State(app): State<Arc<App>>, signed: Signed, Json(b): Json
     billing::checkout(&app, &signed.account, plan, &b.interval)
         .await
         .map(|url| Json(Page { url }))
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.0))
+}
+
+/// Change plan (or monthly to yearly, or back): Stripe's page confirming
+/// it.
+pub async fn switch(State(app): State<Arc<App>>, signed: Signed, Json(b): Json<Buy>) -> Result<Json<Page>, ApiError> {
+    let plan = billing::plan(&b.plan).ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "There's no such plan."))?;
+    billing::switch(&app, &signed.account, plan, &b.interval)
+        .await
+        .map(|url| Json(Page { url }))
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.0))
+}
+
+/// Call off a change waiting for the end of the period.
+pub async fn keep(State(app): State<Arc<App>>, signed: Signed) -> Result<StatusCode, ApiError> {
+    billing::keep(&app, &signed.account)
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.0))
 }
 

@@ -5,7 +5,7 @@
 import { CloudCheck, Desktop, GlobeSimple, SignOut } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { go, post, said, type Account as AccountT } from '../api'
-import { ago, bytes, count, date, dollars, storage as storageText } from '../format'
+import { ago, billed, bytes, count, date, dollars, storage as storageText } from '../format'
 import { filterPath, isLive } from '../library/model'
 import { Link, navigate, useLocation } from '../router'
 import { AppShell } from '../shell/AppShell'
@@ -32,8 +32,15 @@ export function planView(a: AccountT, linkDays: number | null, now = new Date())
   const lines = [`${storageText(p.storage)} of cloud storage, and links that never stop working.`]
   if (p.past_due) lines.push('Your last payment didn’t go through. Stripe will try again: check your card under Manage plan.')
   else if (p.period_end && p.cancels) lines.push(`It ends on ${date(p.period_end)}. After that you’re on Free.`)
+  else if (p.next) lines.push(`Changes to ${p.next.name}, ${billed(p.next.interval)}, on ${date(p.next.at)}.`)
   else if (p.period_end) lines.push(`Renews on ${date(p.period_end)}.`)
   return { name: p.name, price, lines, warn: p.past_due }
+}
+
+/** The button calling off a change that waits: `Keep Pro`, or `Keep yearly`
+ *  when only how often it's billed changes. */
+export function keepLabel(p: NonNullable<AccountT['plan']>) {
+  return p.next?.key === p.key ? `Keep ${billed(p.interval)}` : `Keep ${p.name}`
 }
 
 export function Account() {
@@ -41,6 +48,7 @@ export function Account() {
   const toast = useToast()
   const { query: q } = useLocation()
   const [opening, setOpening] = useState(false)
+  const [keeping, setKeeping] = useState(false)
   const a = store.account
 
   useEffect(() => {
@@ -67,6 +75,18 @@ export function Account() {
         go(page.url, navigate)
       } finally {
         setOpening(false)
+      }
+    })
+
+  // Call off the change that waits: the plan goes on as it is.
+  const keep = () =>
+    act(async () => {
+      setKeeping(true)
+      try {
+        await post('/api/billing/keep')
+        await store.reloadAccount()
+      } finally {
+        setKeeping(false)
       }
     })
 
@@ -114,6 +134,11 @@ export function Account() {
             <div className="acard-buttons">
               {a.plan ? (
                 <>
+                  {a.plan.next && (
+                    <Button kind="primary" onClick={() => void keep()} disabled={keeping}>
+                      {keepLabel(a.plan)}
+                    </Button>
+                  )}
                   {a.manageable && (
                     <Button onClick={() => void manage()} disabled={opening} tip="Your card, receipts or cancelling, on Stripe">
                       Manage plan

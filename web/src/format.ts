@@ -26,6 +26,11 @@ export function ago(iso: string, now = new Date()) {
   return `on ${date(iso)}`
 }
 
+/** How often a plan's billed: `monthly`, `yearly`. */
+export function billed(interval: string) {
+  return interval === 'year' ? 'yearly' : 'monthly'
+}
+
 /** What a yearly price comes to a month: `$4.17`. */
 export function perMonth(yearCents: number) {
   return dollars(Math.round(yearCents / 12))

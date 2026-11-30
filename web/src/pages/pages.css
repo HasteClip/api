@@ -184,6 +184,10 @@
 }
 
 /* Plans. */
+.plans-note {
+  margin: -4px 0 14px;
+  color: var(--warn);
+}
 .plans {
   max-width: 900px;
 }

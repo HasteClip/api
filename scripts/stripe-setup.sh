@@ -53,11 +53,15 @@ price "$plus" plus year 5000
 price "$pro" pro month 900
 price "$pro" pro year 9000
 
-# The portal: switching between the four prices (charged or credited for the
-# rest of the period), new cards, and cancelling at the end of the period; one
-# of each plan, never more. The account's default portal settings are updated
-# (made, if it has none). Stripe only shows which products can be switched
-# between when asked: expand[]=features.subscription_update.products.
+# The portal: switching between the four prices, new cards, and cancelling
+# at the end of the period; one of each plan, never more. Moving up (Plus to
+# Pro, monthly to yearly) happens at once, the difference for the rest of the
+# period charged then (always_invoice: on the next bill, it would look like
+# a surprise). Moving down (Pro to Plus, yearly to monthly) happens when
+# what's paid for runs out, so nobody pays for time they don't get (the API's
+# billing::waits says the same). The account's default portal settings are
+# updated (made, if it has none). Stripe only shows which products can be
+# switched between when asked: expand[]=features.subscription_update.products.
 config=$($STRIPE get /v1/billing_portal/configurations -d is_default=true -d limit=1 |
     sed -n 's/^ *"id": "\(bpc_[^"]*\)".*/\1/p' | head -1)
 $STRIPE post "/v1/billing_portal/configurations${config:+/$config}" \
@@ -69,7 +73,9 @@ $STRIPE post "/v1/billing_portal/configurations${config:+/$config}" \
     -d "features[subscription_cancel][mode]=at_period_end" \
     -d "features[subscription_update][enabled]=true" \
     -d "features[subscription_update][default_allowed_updates][]=price" \
-    -d "features[subscription_update][proration_behavior]=create_prorations" \
+    -d "features[subscription_update][proration_behavior]=always_invoice" \
+    -d "features[subscription_update][schedule_at_period_end][conditions][0][type]=decreasing_item_amount" \
+    -d "features[subscription_update][schedule_at_period_end][conditions][1][type]=shortening_interval" \
     -d "features[subscription_update][products][0][product]=$plus" \
     -d "features[subscription_update][products][0][adjustable_quantity][enabled]=false" \
     -d "features[subscription_update][products][0][prices][]=$(price_id plus_month)" \

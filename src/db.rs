@@ -636,6 +636,7 @@ mod tests {
             status: "active",
             period_end: None,
             cancels: false,
+            next: None,
         };
         accounts::set_plan(&db, a.id, &plan).await.unwrap();
         assert_eq!(swept(db.clone()).await, 0);

@@ -17,6 +17,11 @@ pub struct Account {
     pub plan_period_end: Option<OffsetDateTime>,
     pub plan_cancels: bool,
     pub plan_ended_at: Option<OffsetDateTime>,
+    /// A change waiting for the end of what's paid for: to this plan and
+    /// interval, then.
+    pub plan_next: Option<String>,
+    pub plan_next_interval: Option<String>,
+    pub plan_next_at: Option<OffsetDateTime>,
 }
 
 impl Account {
@@ -32,7 +37,8 @@ macro_rules! accounts {
     ($rest:literal) => {
         concat!(
             "select id, email, banned_at, stripe_customer_id, subscription_id, plan, plan_interval, ",
-            "plan_status, plan_period_end, plan_cancels, plan_ended_at from accounts ",
+            "plan_status, plan_period_end, plan_cancels, plan_ended_at, plan_next, plan_next_interval, plan_next_at ",
+            "from accounts ",
             $rest
         )
     };
@@ -528,6 +534,8 @@ pub struct PlanState<'a> {
     pub status: &'a str,
     pub period_end: Option<OffsetDateTime>,
     pub cancels: bool,
+    /// A change waiting for the end of the period: plan, interval, when.
+    pub next: Option<(&'a str, &'a str, OffsetDateTime)>,
 }
 
 pub async fn set_customer(db: &PgPool, account_id: i64, customer_id: &str) -> sqlx::Result<()> {
@@ -551,7 +559,7 @@ pub async fn set_plan(db: &PgPool, account_id: i64, p: &PlanState<'_>) -> sqlx::
         "update accounts set subscription_id = $2, plan = $3, plan_interval = $4, plan_status = $5, \
          plan_period_end = $6, plan_cancels = $7, \
          plan_ended_at = case when $8 and plan_status in ('active', 'trialing', 'past_due') then now() \
-         else plan_ended_at end where id = $1",
+         else plan_ended_at end, plan_next = $9, plan_next_interval = $10, plan_next_at = $11 where id = $1",
     )
     .bind(account_id)
     .bind(p.subscription_id)
@@ -561,6 +569,9 @@ pub async fn set_plan(db: &PgPool, account_id: i64, p: &PlanState<'_>) -> sqlx::
     .bind(p.period_end)
     .bind(p.cancels)
     .bind(ended)
+    .bind(p.next.map(|n| n.0))
+    .bind(p.next.map(|n| n.1))
+    .bind(p.next.map(|n| n.2))
     .execute(db)
     .await
     .map(drop)
@@ -783,6 +794,7 @@ mod tests {
             status: "active",
             period_end: None,
             cancels: false,
+            next: None,
         };
         set_plan(&db, a.id, &p).await.unwrap();
         let now = account(&db, a.id).await.unwrap().unwrap();

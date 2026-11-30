@@ -430,6 +430,16 @@ struct PlanInfo {
     period_end: Option<String>,
     cancels: bool,
     past_due: bool,
+    /// A change waiting for the end of what's paid for.
+    next: Option<NextInfo>,
+}
+
+#[derive(Serialize)]
+struct NextInfo {
+    key: &'static str,
+    name: &'static str,
+    interval: String,
+    at: String,
 }
 
 #[derive(Serialize)]
@@ -482,6 +492,12 @@ pub async fn account(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
         period_end: rfc3339(a.plan_period_end),
         cancels: a.plan_cancels,
         past_due: a.plan_status.as_deref() == Some("past_due"),
+        next: a.plan_next.as_deref().and_then(billing::plan).zip(a.plan_next_at).map(|(n, at)| NextInfo {
+            key: n.key,
+            name: n.name,
+            interval: a.plan_next_interval.clone().unwrap_or_default(),
+            at: rfc3339(Some(at)).unwrap_or_default(),
+        }),
     });
     let identities = [Provider::Google, Provider::Discord]
         .into_iter()
@@ -710,7 +726,41 @@ pub async fn checkout(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): 
     }
 }
 
-/// Stripe's customer portal: change plan, card, cancel.
+/// Change plan (or monthly to yearly, or back): Stripe's page confirming
+/// it.
+pub async fn switch(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<Buy>) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match signed_in(&app, &headers).await {
+        Ok(Some((_, a))) => a,
+        Ok(None) => return signed_out(),
+        Err(e) => return broken(e),
+    };
+    let Some(plan) = billing::plan(&b.plan) else { return error(StatusCode::BAD_REQUEST, "There's no such plan.") };
+    match billing::switch(&app, &account, plan, &b.interval).await {
+        Ok(url) => json(&json!({ "url": url })),
+        Err(e) => error(StatusCode::CONFLICT, &e.0),
+    }
+}
+
+/// Call off a change waiting for the end of the period.
+pub async fn keep(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match signed_in(&app, &headers).await {
+        Ok(Some((_, a))) => a,
+        Ok(None) => return signed_out(),
+        Err(e) => return broken(e),
+    };
+    match billing::keep(&app, &account).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => error(StatusCode::CONFLICT, &e.0),
+    }
+}
+
+/// Stripe's customer portal: card, receipts, cancelling.
 pub async fn manage(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !from_us(&app, &headers) {
         return forbidden();
