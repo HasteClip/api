@@ -219,20 +219,58 @@ export function byDay(clips: CloudClip[]): Day[] {
   return days
 }
 
-export type Pin = { t: number; kind: 'kill' | 'marker'; label: string }
+/** A moment on a clip: where it is in the clip (`t`), and in the recording
+ *  (`at`, as it's kept). */
+export type Pin = { t: number; at: number; kind: 'kill' | 'marker'; label: string }
+
+export type Parts = [number, number][]
+
+/** Where `t` seconds of the recording is in a clip made of `parts` of it, if
+ *  it's kept (`media::output_time`). */
+export function outputTime(parts: Parts, t: number): number | null {
+  let at = 0
+  for (let i = 0; i < parts.length; i++) {
+    const [a, b] = parts[i]
+    if (t >= a - 1e-9 && (t < b || (i + 1 === parts.length && t <= b + 1e-9))) return at + Math.max(t - a, 0)
+    at += b - a
+  }
+  return null
+}
+
+/** The recording's time at `t` seconds into a clip made of `parts` of it
+ *  (`media::source_time`). */
+export function sourceTime(parts: Parts, t: number): number {
+  let at = 0
+  for (const [a, b] of parts) {
+    if (t < at + (b - a)) return a + Math.max(t - at, 0)
+    at += b - a
+  }
+  return parts.length ? parts[parts.length - 1][1] : t
+}
+
+/** How a clip's moments map onto it: an edit's parts and the recording's
+ *  length, or the whole clip. `null`: an edit whose details don't say (sent
+ *  up by an older version of the app). */
+export function spanOf(c: CloudClip): { parts: Parts; recording: number } | null {
+  const e = c.meta?.edit
+  if (e && e.parts?.length && e.recording > 0) return { parts: e.parts, recording: e.recording }
+  if (isEdited(c)) return null
+  const length = c.duration_ms / 1000
+  return { parts: [[0, length]], recording: length }
+}
 
 /** A clip's moments, in its own time: the kills (counted back from the end
- *  of the recording) and your markers. None for an edit yet: they're in the
- *  recording's time, and the list doesn't say how the edit maps it. */
+ *  of the recording) and your markers, through its edit if it has one;
+ *  what the edit cut out isn't there. */
 export function pinsOf(c: CloudClip): Pin[] {
-  if (isEdited(c)) return []
-  const length = c.duration_ms / 1000
-  const kills: Pin[] = (c.meta?.moments?.kills ?? [])
-    .map(([before, label]) => ({ t: length - before, kind: 'kill' as const, label: label || 'Kill' }))
-    .filter((p) => p.t >= 0 && p.t <= length)
-  const markers: Pin[] = (c.meta?.moments?.markers ?? [])
-    .filter((t) => t >= 0 && t <= length)
-    .map((t) => ({ t, kind: 'marker' as const, label: 'Your marker' }))
+  const span = spanOf(c)
+  if (!span) return []
+  const pin = (at: number, kind: Pin['kind'], label: string): Pin[] => {
+    const t = outputTime(span.parts, at)
+    return t === null ? [] : [{ t, at, kind, label }]
+  }
+  const kills = (c.meta?.moments?.kills ?? []).flatMap(([before, label]) => pin(span.recording - before, 'kill', label || 'Kill'))
+  const markers = (c.meta?.moments?.markers ?? []).flatMap((at) => pin(at, 'marker', 'Your marker'))
   return [...kills, ...markers].sort((a, b) => a.t - b.t)
 }
 

@@ -131,6 +131,9 @@ export type Meta = {
   }
   collections?: string[]
   original?: { file: string; size: number } | null
+  /** An edited clip's parts of the recording (its seconds), and the
+   *  recording's length: its moments are in the recording's time. */
+  edit?: { parts: [number, number][]; recording: number } | null
 }
 
 /** A clip in the cloud, as listed. */

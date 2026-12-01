@@ -10,7 +10,9 @@ import {
   inFilter,
   matchesSearch,
   newestVersion,
+  outputTime,
   pinsOf,
+  sourceTime,
   sorted,
   titleForStem,
   titleOf,
@@ -139,14 +141,31 @@ describe('order', () => {
 })
 
 describe('pins', () => {
-  it('count kills back from the end, and leave edits out for now', () => {
+  it('count kills back from the end', () => {
     const c = clip()
     c.meta = { ...c.meta, moments: { kills: [[5, 'Headshot']], markers: [2, 99] } }
     expect(pinsOf(c)).toEqual([
-      { t: 2, kind: 'marker', label: 'Your marker' },
-      { t: 25, kind: 'kill', label: 'Headshot' },
+      { t: 2, at: 2, kind: 'marker', label: 'Your marker' },
+      { t: 25, at: 25, kind: 'kill', label: 'Headshot' },
     ])
-    expect(pinsOf({ ...c, has_original: true })).toEqual([])
+  })
+
+  it('go through an edit: what it cut out isn’t there', () => {
+    // Kept 2 to 5 s and 8 to 9 s of a 12 s recording: a 4 s clip.
+    const c = clip({ duration_ms: 4000 })
+    c.meta = { ...c.meta, edit_id: 'e1', edit: { parts: [[2, 5], [8, 9]], recording: 12 }, moments: { kills: [[3.5, 'Kill']], markers: [4, 6] } }
+    expect(pinsOf(c)).toEqual([
+      { t: 2, at: 4, kind: 'marker', label: 'Your marker' },
+      { t: 3.5, at: 8.5, kind: 'kill', label: 'Kill' },
+    ])
+    // An edit whose details don't say how: none rather than wrong ones.
+    expect(pinsOf({ ...c, meta: { ...c.meta, edit: null } })).toEqual([])
+  })
+
+  it('map between the clip and the recording both ways', () => {
+    const parts: [number, number][] = [[2, 5], [8, 9]]
+    expect(outputTime(parts, 6)).toBeNull()
+    for (const t of [0, 1.5, 3, 3.9]) expect(outputTime(parts, sourceTime(parts, t))).toBeCloseTo(t)
   })
 })
 

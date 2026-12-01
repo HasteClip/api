@@ -30,7 +30,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { clipUrl, type CloudClip } from '../api'
 import { timecode } from '../format'
 import { useClipActions } from '../library/actions'
-import { filterOf, filterPath, inFilter, isEdited, isLive, newestVersion, pinsOf, sorted, titleOf, type Filter, type Pin } from '../library/model'
+import { filterOf, filterPath, inFilter, isEdited, isLive, newestVersion, pinsOf, sorted, sourceTime, spanOf, titleOf, type Filter, type Pin } from '../library/model'
 import { navigate, query, useLocation } from '../router'
 import { useStore } from '../store'
 import { Button } from '../ui/Button'
@@ -243,16 +243,20 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     [pins, seek, time],
   )
 
+  // Markers are kept in the recording's time: an edited clip's go through
+  // its edit (an edit an older app sent up without it has none to change).
+  const span = useMemo(() => spanOf(clip), [clip])
   const markers = clip.meta?.moments?.markers ?? []
-  const markerAt = (t: number) => markers.find((m) => Math.abs(m - t) < 0.05)
+  const markerAt = (t: number) => (span ? markers.find((m) => Math.abs(m - sourceTime(span.parts, t)) < 0.05) : undefined)
   const toggleMarker = useCallback(() => {
-    if (edited || deleted) return
+    if (!span || deleted) return
     const t = Math.round((video.current?.currentTime ?? time) * 100) / 100
-    const there = markerAt(t)
-    const next = there !== undefined ? markers.filter((m) => m !== there) : [...markers, t]
+    const at = Math.round(sourceTime(span.parts, t) * 100) / 100
+    const there = markers.find((m) => Math.abs(m - at) < 0.05)
+    const next = there !== undefined ? markers.filter((m) => m !== there) : [...markers, at]
     store.change([clip.id], () => ({ markers: next })).catch((e) => toast({ text: String(e), error: true }))
     toast({ icon: <BookmarkSimple size={18} weight="fill" />, text: there !== undefined ? 'Marker taken away' : `Marker added at ${timecode(t)}` })
-  }, [edited, deleted, markers, time, clip.id])
+  }, [span, deleted, markers, time, clip.id])
 
   const removeClip = useCallback(() => {
     const to = next ?? prev
@@ -392,7 +396,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
           { label: 'Add to collection', icon: <FolderSimplePlus size={16} />, items: actions.collectionMenu([clip.id]) },
           actions.folders.length > 0 && { label: 'Move to', icon: <FolderSimple size={16} />, items: actions.moveMenu([clip.id]) },
           { label: 'Rename…', icon: <PencilSimple size={16} />, keys: 'F2', onSelect: () => actions.rename(clip) },
-          !edited && {
+          span && {
             label: markerAt(time) !== undefined ? 'Take away the marker here' : 'Add a marker here',
             icon: <BookmarkSimple size={16} />,
             keys: 'B',
@@ -420,7 +424,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
 
   const pinMenu = (p: Pin, spot: { x: number; y: number }) => {
     if (p.kind !== 'marker' || deleted) return
-    showMenu([{ label: 'Remove marker', icon: <Trash size={16} />, onSelect: () => store.change([clip.id], () => ({ markers: markers.filter((m) => Math.abs(m - p.t) > 0.01) })) }], spot)
+    showMenu([{ label: 'Remove marker', icon: <Trash size={16} />, onSelect: () => store.change([clip.id], () => ({ markers: markers.filter((m) => Math.abs(m - p.at) > 0.01) })) }], spot)
   }
 
   const nextMoment = pins.find((p) => p.t > time + 0.05)

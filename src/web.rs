@@ -1043,7 +1043,8 @@ pub async fn cloud_change(
     let changed = async {
         let clip = crate::cloud::own(&app, &account, &id).await?;
         let mut meta = crate::cloud::meta_of(&app, &clip)?;
-        apply_change(&mut meta, c, f64::from(clip.duration_ms) / 1000.0)
+        let limit = marker_limit(&meta, f64::from(clip.duration_ms) / 1000.0);
+        apply_change(&mut meta, c, limit)
             .map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))?;
         crate::cloud::rename_meta(&app, &clip, &meta).await
     };
@@ -1053,7 +1054,14 @@ pub async fn cloud_change(
     }
 }
 
-/// Make `c` in a clip's details (`length`: its seconds), or say why not.
+/// How far into a clip a marker can be, in seconds: they're kept in the
+/// recording's time, so an edited clip's go up to its recording's end.
+fn marker_limit(meta: &serde_json::Value, clip_length: f64) -> f64 {
+    meta["edit"]["recording"].as_f64().filter(|r| r.is_finite()).map_or(clip_length, |r| r.max(clip_length))
+}
+
+/// Make `c` in a clip's details (`length`: how far markers go), or say why
+/// not.
 fn apply_change(meta: &mut serde_json::Value, c: ClipChange, length: f64) -> Result<(), &'static str> {
     if !meta.is_object() {
         *meta = json!({});
@@ -1230,6 +1238,16 @@ mod tests {
         assert!(
             apply_change(&mut meta, ClipChange { title: Some(" ".into()), ..ClipChange::default() }, 10.0).is_err()
         );
+    }
+
+    #[test]
+    fn an_edited_clips_markers_go_to_its_recordings_end() {
+        assert_eq!(marker_limit(&json!({}), 10.0), 10.0);
+        assert_eq!(marker_limit(&json!({ "edit": { "parts": [[40.0, 50.0]], "recording": 60.0 } }), 10.0), 60.0);
+        let mut meta = json!({ "edit": { "parts": [[40.0, 50.0]], "recording": 60.0 } });
+        let c = ClipChange { markers: Some(vec![45.0, 70.0]), ..ClipChange::default() };
+        apply_change(&mut meta, c, marker_limit(&json!({ "edit": { "recording": 60.0 } }), 10.0)).unwrap();
+        assert_eq!(meta["moments"]["markers"], json!([45.0]));
     }
 
     #[test]
