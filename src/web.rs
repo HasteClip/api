@@ -1,4 +1,4 @@
-//! The web app, `app.hasteclip.com`: signing in (for the desktop app too,
+//! The web app, `clips.hasteclip.com`: signing in (for the desktop app too,
 //! see `auth.rs`), the account, and plans. It's a single-page app (`web/`,
 //! built into this binary) that talks to the JSON under `/api/` here, with
 //! a few steps that have to be the server's own, because they send the
@@ -1036,20 +1036,14 @@ pub async fn cloud_rename(
     if title.is_empty() {
         return error(StatusCode::BAD_REQUEST, "Give it a name.");
     }
-    let renamed = async {
-        let clip = crate::cloud::own(&app, &account, &id).await?;
-        let mut meta = crate::cloud::meta_of(&app, &clip)?;
-        if !meta.is_object() {
-            meta = json!({});
-        }
+    let renamed = crate::cloud::change_meta(&app, &account, &id, |meta| {
         meta["title"] = json!(title);
         // The file's named after it too, as the app names it: each computer
         // renames its copy to match.
         if let Some(file) = meta["file"].as_str().map(str::to_owned) {
             meta["file"] = json!(crate::cloud::file_for_title(&file, title));
         }
-        crate::cloud::rename_meta(&app, &clip, &meta).await
-    };
+    });
     match renamed.await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),

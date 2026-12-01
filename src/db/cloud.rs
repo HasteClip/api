@@ -40,6 +40,8 @@ pub struct CloudClip {
     /// In Recently deleted from everywhere (the computers that have it put
     /// theirs in the Bin), not only from the cloud (they keep theirs).
     pub deleted_everywhere: bool,
+    /// Its details' version, raised with each save (see [`set_meta`]).
+    pub meta_version: i64,
     pub replaces: Option<String>,
     /// It has a waveform (not loaded with it: see [`wave_of`]).
     pub has_wave: bool,
@@ -64,7 +66,7 @@ macro_rules! cloud_clips {
             "select id, account_id, state, wrapped_key, meta, video_key, video_size, web_key, web_size, thumb_key, ",
             "thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, height, ",
             "fps, recorded_at, ",
-            "deleted_at, deleted_everywhere, replaces, (wave is not null) as has_wave from cloud_clips ",
+            "deleted_at, deleted_everywhere, meta_version, replaces, (wave is not null) as has_wave from cloud_clips ",
             $rest
         )
     };
@@ -173,8 +175,19 @@ pub async fn mark_ready(db: &PgPool, id: &str) -> sqlx::Result<()> {
         .map(drop)
 }
 
-pub async fn set_meta(db: &PgPool, id: &str, meta: &[u8]) -> sqlx::Result<()> {
-    sqlx::query("update cloud_clips set meta = $2 where id = $1").bind(id).bind(meta).execute(db).await.map(drop)
+/// New details (sealed) for clip `id`, if they were made from version
+/// `from` of its details (any, without one): their version, or none when
+/// they've been saved since (from another computer, or the web).
+pub async fn set_meta(db: &PgPool, id: &str, meta: &[u8], from: Option<i64>) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "update cloud_clips set meta = $2, meta_version = meta_version + 1 \
+         where id = $1 and ($3::bigint is null or meta_version = $3) returning meta_version",
+    )
+    .bind(id)
+    .bind(meta)
+    .bind(from)
+    .fetch_optional(db)
+    .await
 }
 
 /// Into Recently deleted (`true`), or back out of it.
@@ -474,7 +487,7 @@ mod tests {
         mark_ready(&db, "c1").await.unwrap();
         let v2 = count().await.unwrap();
         assert!(v2 > v1, "and up");
-        set_meta(&db, "c1", b"renamed").await.unwrap();
+        set_meta(&db, "c1", b"renamed", None).await.unwrap();
         let v3 = count().await.unwrap();
         assert!(v3 > v2, "its details");
         set_wave(&db, "c1", b"wave").await.unwrap();
@@ -496,6 +509,30 @@ mod tests {
         set_held(&db, a, mac, &["c2".into()]).await.unwrap();
         crate::db::collections::put(&db, a, "col", b"name").await.unwrap();
         sqlx::query("delete from accounts where id = $1").bind(a).execute(&db).await.expect("deleting an account still works");
+    }
+
+    #[sqlx::test]
+    async fn details_saved_from_an_old_version_are_refused(db: PgPool) {
+        let a = with_plan(&db).await;
+        let none = Default::default();
+        add(&db, &clip("c1", a, &none)).await.unwrap();
+        let v0 = get(&db, "c1").await.unwrap().unwrap().meta_version;
+        // Two computers both start from v0: the first saves, the second is
+        // told it moved on (and merges, and saves from the new one).
+        let v1 = set_meta(&db, "c1", b"renamed here", Some(v0)).await.unwrap().expect("the first saves");
+        assert!(v1 > v0);
+        assert_eq!(set_meta(&db, "c1", b"marker there", Some(v0)).await.unwrap(), None, "the second is refused");
+        assert!(set_meta(&db, "c1", b"both", Some(v1)).await.unwrap().is_some(), "and saves from the new one");
+        assert_eq!(get(&db, "c1").await.unwrap().unwrap().meta, b"both");
+        // Without a version: as before.
+        assert!(set_meta(&db, "c1", b"any", None).await.unwrap().is_some());
+        // A plan change is a change too.
+        let before = accounts::cloud_version(&db, a).await.unwrap();
+        sqlx::query("update accounts set plan = 'pro' where id = $1").bind(a).execute(&db).await.unwrap();
+        assert!(accounts::cloud_version(&db, a).await.unwrap() > before, "a plan change moves the count");
+        let after = accounts::cloud_version(&db, a).await.unwrap();
+        sqlx::query("update accounts set plan = 'pro' where id = $1").bind(a).execute(&db).await.unwrap();
+        assert_eq!(accounts::cloud_version(&db, a).await.unwrap(), after, "the same plan again: nothing changed");
     }
 
     #[sqlx::test]

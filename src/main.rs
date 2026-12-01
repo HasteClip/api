@@ -1,6 +1,6 @@
 //! HasteClip's API: share links for clips, at `clips.hasteclip.com` (the
 //! pages people open) and `api.hasteclip.com` (what the desktop app talks
-//! to), and the web app, at `app.hasteclip.com` (signing in, the account,
+//! to), and the web app, at `clips.hasteclip.com` (signing in, the account,
 //! plans). One server for all three; see `api.rs`, `pages.rs`,
 //! `account_api.rs` and `web.rs`.
 //!
@@ -137,7 +137,7 @@ async fn run() -> Result<(), String> {
     let codes = limits::limit(Duration::from_secs(5), 20);
     limits::spawn_cleanup(vec![sign_ups.clone(), reports.clone(), calls.clone(), emails.clone(), codes.clone()]);
 
-    // The web app (app.hasteclip.com): its JSON, the steps that are the
+    // The web app (clips.hasteclip.com): its JSON, the steps that are the
     // server's own, then its files (any other address is its page).
     let web = Router::new()
         .route("/api/config", get(web::config))
@@ -252,8 +252,10 @@ async fn run() -> Result<(), String> {
 /// nothing else reaches it, so its cookies are only ever set and sent there.
 async fn by_host(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-    let to_app = host.eq_ignore_ascii_case(&app.config.app_host);
     let path = req.uri().path();
+    // One site (the web app on the share pages' host): shared clips' pages
+    // and the API keep their addresses there.
+    let to_app = host.eq_ignore_ascii_case(&app.config.app_host) && !(app.config.one_site && shared_path(path));
     if path == "/_app" || path.starts_with("/_app/") {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -273,6 +275,21 @@ async fn by_host(State(app): State<Arc<App>>, mut req: Request, next: Next) -> R
 }
 
 /// Ctrl+C, or SIGTERM from Docker when Coolify stops or replaces us.
+/// What stays the share pages' and the API's on one site: a shared clip's
+/// page, its file and picture, and its report form (`/<id>`, `/<id>.mp4`,
+/// `/<id>.jpg`, `/<id>/report`), the API (`/v1/`), and the health and stats
+/// pages. Clip ids are ten letters and digits, which no page of the web app
+/// is.
+fn shared_path(path: &str) -> bool {
+    if path.starts_with("/v1/") || matches!(path, "/healthz" | "/readyz" | "/stats" | "/stats.json") {
+        return true;
+    }
+    let rest = path.strip_prefix('/').unwrap_or(path);
+    let (name, after) = rest.split_once('/').unwrap_or((rest, ""));
+    let id = name.strip_suffix(".mp4").or_else(|| name.strip_suffix(".jpg")).unwrap_or(name);
+    ids::is_clip_id(id) && (after.is_empty() && !id.is_empty() || after == "report" && id == name)
+}
+
 async fn stopped() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -290,4 +307,19 @@ async fn stopped() {
         () = term => {},
     }
     tracing::info!("stopping");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shared_path;
+
+    #[test]
+    fn one_site_keeps_shared_clips_and_the_api_theirs() {
+        for p in ["/aB3xY9k2Qp", "/aB3xY9k2Qp.mp4", "/aB3xY9k2Qp.jpg", "/aB3xY9k2Qp/report", "/v1/cloud/clips", "/healthz", "/stats.json"] {
+            assert!(shared_path(p), "{p} is the share pages' or the API's");
+        }
+        for p in ["/", "/account", "/plans", "/login", "/login/code", "/clips/aB3xY9k2Qp", "/collections/x", "/api/cloud", "/static/glyph.svg", "/authorize", "/aB3xY9k2Qp.mp4/report", "/aB3xY9k2Q", "/deleted", "/assets/index.js"] {
+            assert!(!shared_path(p), "{p} is the web app's");
+        }
+    }
 }

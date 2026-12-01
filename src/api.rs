@@ -38,6 +38,11 @@ use crate::{App, billing, cleanup, ids, video};
 pub struct ApiError(StatusCode, String);
 
 impl ApiError {
+    /// The status it answers with.
+    pub fn status(&self) -> StatusCode {
+        self.0
+    }
+
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self(status, message.into())
     }
