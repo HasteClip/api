@@ -15,7 +15,7 @@ import { PublicShell } from '../shell/PublicShell'
 import { Button } from '../ui/Button'
 import { keepLabel } from './Account'
 
-const LINES = ['Links that never stop working', 'Links in original quality', 'Free up space on your computer']
+const LINES = ['Links that never stop working', 'Links of any size, in original quality', 'Free up space on your computer']
 
 export function Plans({ inApp = false }: { inApp?: boolean }) {
   const { query: q } = useLocation()
@@ -134,7 +134,7 @@ export function Plans({ inApp = false }: { inApp?: boolean }) {
               <Check size={13} weight="bold" /> Share links up to 100 MB each
             </li>
             <li>
-              <Check size={13} weight="bold" /> Links stay up while they’re watched
+              <Check size={13} weight="bold" /> Links stop after {config.link_days ?? 90} days without a view
             </li>
           </ul>
         </article>

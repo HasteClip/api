@@ -960,7 +960,8 @@ pub struct DownloadQuery {
     recording: Option<String>,
 }
 
-/// A clip to watch: its web copy, or `?original=1`, the clip itself.
+/// A clip to watch: its lighter version (the clip itself if it has none),
+/// or `?original=1`, the clip itself.
 pub async fn cloud_video(
     State(app): State<Arc<App>>,
     headers: HeaderMap,

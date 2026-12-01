@@ -12,6 +12,8 @@ export type MenuItem =
       label: string
       icon?: ReactNode
       keys?: string
+      /** A word on the right, dimmed, as key hints are ("Original"). */
+      hint?: string
       danger?: boolean
       disabled?: boolean
       checked?: boolean
@@ -173,7 +175,7 @@ export function Menu({ at, entries, onClose, onDone, sub }: Props) {
           >
             <span className="menu-icon">{e.checked ? <Check size={15} weight="bold" /> : e.icon}</span>
             <span className="menu-label">{e.label}</span>
-            {e.keys && <span className="menu-keys">{e.keys}</span>}
+            {(e.hint ?? e.keys) && <span className="menu-keys">{e.hint ?? e.keys}</span>}
             {e.items && <CaretRight className="menu-more" size={12} weight="bold" />}
           </button>
         )

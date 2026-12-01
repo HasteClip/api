@@ -1,7 +1,9 @@
 //! What people open: a clip's page (`/<id>`), its video (`/<id>.mp4`,
 //! passed on from the bucket) and thumbnail (`/<id>.jpg`, which sends you on
-//! to the bucket), and the report form. No scripts, no cookies, nothing
-//! tracked but a view count.
+//! to the bucket), and the report form. No cookies, nothing tracked but a
+//! view count, and no scripts but one: a cloud clip's page has the player's
+//! own (`static/clip.js`, in the page), which picks between the clip itself
+//! and its lighter version.
 //!
 //! The page's head is what a link shows in a chat: Discord plays the video
 //! right there from its `og:video` and `twitter:player` tags (as FxEmbed's
@@ -16,10 +18,13 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::macros::format_description;
 
+use crate::cloud::Which;
 use crate::db::{self, Clip};
 use crate::hourly::Event;
 use crate::storage::WATCH_LINK_CACHE;
@@ -43,9 +48,14 @@ pub async fn clip(
     uri: axum::http::Uri,
     Path(name): Path<String>,
 ) -> Response {
-    // A cloud clip's link plays the clip itself, at its own quality, with
-    // `?original=1` (its page's "Original quality").
-    let original = uri.query().is_some_and(|q| q.split('&').any(|p| p == "original=1"));
+    // A cloud clip's file: the clip itself (`q=original`, or `original=1`
+    // as pages had it), its lighter version (`q=light`), or by default the
+    // one its link plays (what chats get). A player switching between them
+    // (`switch=1`) isn't another play.
+    let asked = |p: &str| uri.query().is_some_and(|q| q.split('&').any(|x| x == p));
+    let original = asked("q=original") || asked("original=1");
+    let light = asked("q=light");
+    let switched = asked("switch=1");
     let (id, file) = match name.rsplit_once('.') {
         Some((id, "mp4")) => (id, Some(File::Video)),
         Some((id, "jpg")) => (id, Some(File::Thumb)),
@@ -72,8 +82,11 @@ pub async fn clip(
     match (file, &cloud) {
         (Some(file), _) if method == Method::HEAD => look(&clip, file),
         (Some(File::Video), Some(c)) => {
-            count_play(&app, &clip, &headers);
-            crate::cloud::play(&app, c, original, &headers).await
+            if !switched {
+                count_play(&app, &clip, &headers);
+            }
+            let web = !original && c.web_key.is_some() && (light || c.link_plays_web());
+            crate::cloud::play_file(&app, c, if web { Which::Web } else { Which::Video }, &headers).await
         }
         (Some(File::Thumb), Some(c)) => match crate::cloud::decrypted_thumb(&app, c).await {
             Ok(Some(jpeg)) => {
@@ -92,7 +105,9 @@ pub async fn clip(
                 app.views.page(&clip.id);
                 app.hourly.count(Event::Open);
             }
-            page(&app, &ClipPage::new(&app, &clip, cloud.as_ref(), original))
+            let p = ClipPage::new(&app, &clip, cloud.as_ref(), original);
+            let script = p.versions.is_some().then(|| CLIP_JS_HASH.as_str());
+            render(&p, Some(&app.storage.origin()), script)
         }
     }
 }
@@ -218,21 +233,77 @@ struct ClipPage {
     /// FxEmbed does: Discord made big ones bigger than the chat).
     embed_width: i32,
     embed_height: i32,
-    /// A cloud clip's: the way to its other quality (the smaller copy, or
-    /// the clip itself), as `(label, href)`.
-    switch: Option<(&'static str, String)>,
+    /// A cloud clip's two versions, when it has a lighter one: the page
+    /// plays the clip itself, and Quality (with the player's script)
+    /// switches.
+    versions: Option<Versions>,
+    script: &'static str,
+}
+
+/// A cloud clip's versions, as its page shows them.
+struct Versions {
+    /// Their files.
+    original_url: String,
+    light_url: String,
+    /// The clip itself's `<source>` type, with its codec when it's known: a
+    /// browser that can't play it plays the lighter one.
+    original_type: &'static str,
+    codec: String,
+    /// The clip itself's bitrate, kbit/s.
+    kbps: i64,
+    /// Their pictures' names ("1440p", "720p"), and as Quality lists them.
+    original_name: String,
+    light_name: String,
+    light_label: String,
+    /// The page was opened for the clip itself (`?original=1`): it starts
+    /// with it, whatever Quality says.
+    start: &'static str,
+}
+
+/// The share page's player (`static/clip.js`), put in the page itself, and
+/// its hash: the one script the page's policy lets run.
+const CLIP_JS: &str = include_str!("../static/clip.js");
+static CLIP_JS_HASH: LazyLock<String> =
+    LazyLock::new(|| format!("'sha256-{}'", STANDARD.encode(Sha256::digest(CLIP_JS.as_bytes()))));
+
+/// A picture's name: its shorter side, as video sites name them.
+fn picture_name(w: i32, h: i32) -> String {
+    format!("{}p", w.min(h))
+}
+
+/// The `<source>` type of a video in `codec` (as the app names them).
+fn source_type(codec: Option<&str>) -> &'static str {
+    match codec {
+        Some("av1") => r#"video/mp4; codecs="av01.0.08M.08""#,
+        Some("hevc") => r#"video/mp4; codecs="hvc1.1.6.L120.90""#,
+        Some("vp9") => r#"video/mp4; codecs="vp09.00.40.08""#,
+        _ => "video/mp4",
+    }
 }
 
 impl ClipPage {
     fn new(app: &App, clip: &Clip, cloud: Option<&crate::db::cloud::CloudClip>, original: bool) -> Self {
-        let has_copy = cloud.is_some_and(|c| c.web_key.is_some());
-        let original = original && has_copy;
-        let switch = match (has_copy, original) {
-            (false, _) => None,
-            (true, false) => Some(("Original quality", format!("/{}?original=1", clip.id))),
-            (true, true) => Some(("Smaller copy", format!("/{}", clip.id))),
-        };
-        let extra = if original { "&original=1" } else { "" };
+        let versions = cloud.filter(|c| c.web_key.is_some()).map(|c| {
+            let file = |q: &str| app.link(&format!("{}.mp4?v={}&q={q}", clip.id, clip.version));
+            let original_name = picture_name(c.width, c.height);
+            let light_name =
+                c.web_width.zip(c.web_height).map_or_else(|| "Lighter".to_owned(), |(w, h)| picture_name(w, h));
+            Versions {
+                original_url: file("original"),
+                light_url: file("light"),
+                original_type: source_type(c.codec.as_deref()),
+                codec: c.codec.clone().unwrap_or_default(),
+                kbps: if c.duration_ms > 0 { c.video_size * 8 / i64::from(c.duration_ms) } else { 0 },
+                light_label: if light_name == original_name {
+                    format!("{light_name} (lighter)")
+                } else {
+                    light_name.clone()
+                },
+                original_name,
+                light_name,
+                start: if original { "original" } else { "" },
+            }
+        });
         let thumb = clip.thumb_key.is_some() || cloud.is_some_and(|c| c.thumb_key.is_some());
         let length = duration(clip.duration_ms);
         let date = clip
@@ -250,9 +321,10 @@ impl ClipPage {
             page_url: app.link(&clip.id),
             // By version: a link to a file of one that's been replaced may
             // still be cached (the server always sends the newest).
-            video_url: app.link(&format!("{}.mp4?v={}{extra}", clip.id, clip.version)),
+            video_url: app.link(&format!("{}.mp4?v={}", clip.id, clip.version)),
             thumb_url: thumb.then(|| app.link(&format!("{}.jpg?v={}", clip.id, clip.version))),
-            switch,
+            versions,
+            script: CLIP_JS,
             width: clip.width,
             height: clip.height,
             embed_width: embed_size(clip.width, clip.height).0,
@@ -273,7 +345,7 @@ struct Gone {
 }
 
 fn gone() -> Response {
-    let mut res = render(&Gone { v: asset_version() }, None);
+    let mut res = render(&Gone { v: asset_version() }, None, None);
     *res.status_mut() = StatusCode::NOT_FOUND;
     res
 }
@@ -392,10 +464,11 @@ impl IntoResponse for Broken {
 /// A page as HTML with the headers every page gets: scripts and plugins
 /// off, media only from here and the bucket, not indexed by search engines.
 fn page(app: &App, t: &impl Template) -> Response {
-    render(t, Some(&app.storage.origin()))
+    render(t, Some(&app.storage.origin()), None)
 }
 
-fn render(t: &impl Template, bucket: Option<&str>) -> Response {
+/// A page, with the one script it may run (its hash), if any.
+fn render(t: &impl Template, bucket: Option<&str>, script: Option<&str>) -> Response {
     let html = match t.render() {
         Ok(html) => html,
         Err(e) => {
@@ -404,8 +477,9 @@ fn render(t: &impl Template, bucket: Option<&str>) -> Response {
         }
     };
     let media = bucket.unwrap_or("");
+    let scripts = script.map(|s| format!("script-src {s}; ")).unwrap_or_default();
     let csp = format!(
-        "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' {media}; media-src 'self' {media}; \
+        "default-src 'none'; {scripts}style-src 'self'; font-src 'self'; img-src 'self' {media}; media-src 'self' {media}; \
          form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     );
     let mut res = Html(html).into_response();
@@ -459,6 +533,64 @@ mod tests {
         assert_eq!(duration(32_400), "0:32");
         assert_eq!(duration(65_000), "1:05");
         assert_eq!(duration(3_725_000), "1:02:05");
+    }
+
+    /// A cloud clip with a lighter version: both are on its page, the clip
+    /// itself first (a browser that can't play AV1 goes on to the other),
+    /// with Quality, and the player script in the page is the one whose
+    /// hash its policy lets run.
+    #[test]
+    fn a_cloud_clips_page_has_both_versions_and_its_script() {
+        let versions = Versions {
+            original_url: "https://clips.hasteclip.com/abc.mp4?v=1&q=original".into(),
+            light_url: "https://clips.hasteclip.com/abc.mp4?v=1&q=light".into(),
+            original_type: source_type(Some("av1")),
+            codec: "av1".into(),
+            kbps: 40_000,
+            original_name: picture_name(2560, 1440),
+            light_name: picture_name(1280, 720),
+            light_label: "720p".into(),
+            start: "",
+        };
+        let page = ClipPage {
+            v: "1",
+            id: "abc".into(),
+            title: "Ace".into(),
+            meta: String::new(),
+            description: String::new(),
+            page_url: "https://clips.hasteclip.com/abc".into(),
+            video_url: "https://clips.hasteclip.com/abc.mp4?v=1".into(),
+            thumb_url: None,
+            width: 2560,
+            height: 1440,
+            embed_width: 1280,
+            embed_height: 720,
+            versions: Some(versions),
+            script: CLIP_JS,
+        };
+        let html = page.render().unwrap();
+        let original = html.find(r#"<source src="https://clips.hasteclip.com/abc.mp4?v=1&#38;q=original" type="video/mp4; codecs=&#34;av01.0.08M.08&#34;">"#);
+        let light = html.find(r#"<source src="https://clips.hasteclip.com/abc.mp4?v=1&#38;q=light" type="video/mp4">"#);
+        assert!(original.is_some_and(|o| light.is_some_and(|l| o < l)), "{html}");
+        assert!(html.contains(r#"<option value="original" data-name="1440p">1440p (Original)</option>"#), "{html}");
+        // Chats still get the file the link plays.
+        assert!(
+            html.contains(r#"<meta property="og:video" content="https://clips.hasteclip.com/abc.mp4?v=1">"#),
+            "{html}"
+        );
+        let script =
+            html.split_once("<script>").and_then(|(_, rest)| rest.split_once("</script>")).map(|(s, _)| s).unwrap();
+        assert_eq!(script, CLIP_JS);
+        let hash = format!("'sha256-{}'", STANDARD.encode(Sha256::digest(script.as_bytes())));
+        assert_eq!(hash, *CLIP_JS_HASH);
+    }
+
+    #[test]
+    fn pictures_are_named_by_their_shorter_side() {
+        assert_eq!(picture_name(2560, 1440), "1440p");
+        assert_eq!(picture_name(1080, 1920), "1080p");
+        assert_eq!(source_type(Some("h264")), "video/mp4");
+        assert_eq!(source_type(None), "video/mp4");
     }
 
     #[test]

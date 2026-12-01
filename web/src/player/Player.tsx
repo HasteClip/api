@@ -16,6 +16,8 @@ import {
   Export,
   FolderSimple,
   FolderSimplePlus,
+  Gauge,
+  Info,
   Keyboard,
   LinkSimple,
   Pause,
@@ -41,6 +43,7 @@ import { Menu, spotUnder, useMenu, type MenuEntry } from '../ui/Menu'
 import { useToast } from '../ui/Toast'
 import { StageLight } from './StageLight'
 import { Timeline } from './Timeline'
+import { aheadOf, autoStart, codecName, kbpsOf, pictureName, playsCodec, readChoice, readStruggle, saveChoice, saveStruggle, StallWatch, type Choice, type Connection, type Version } from './quality'
 import { parseWave, type Wave } from './wave'
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
@@ -116,7 +119,6 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
   const [length, setLength] = useState(clip.duration_ms / 1000)
   const [sound, setSound] = useState(readSound)
   const [speed, setSpeed] = useState(lastSpeed)
-  const [original, setOriginal] = useState(false)
   const [full, setFull] = useState(false)
   // The stage is kept darker in the dark palette (and fullscreen is dark).
   const dark = useDark()
@@ -126,6 +128,8 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
   const menu = useMenu()
   const [entries, setEntries] = useState<MenuEntry[]>([])
   const resume = useRef<{ at: number; play: boolean } | null>(null)
+  // Switched to while paused: it waits for a press, not for data.
+  const heldPaused = useRef(false)
   // Its sound, as the app summarised it, for the timeline.
   const [wave, setWave] = useState<Wave | null>(null)
   const held = useRef(false)
@@ -133,7 +137,29 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
   const title = titleOf(clip)
   const pins = useMemo(() => pinsOf(clip), [clip])
   const edited = isEdited(clip)
-  const src = clipUrl(clip.id, 'video', { original: original && clip.has_web })
+
+  // Which version plays: the clip itself, or its lighter version where it
+  // has one (see `quality.ts`). Auto starts with the clip itself where the
+  // browser plays it and the connection isn't known to be too slow, and
+  // steps down if it stalls; a version chosen in Quality is kept.
+  const hasLight = clip.has_web
+  const kbps = kbpsOf(clip.video_size, clip.duration_ms)
+  const playsOriginal = useMemo(() => playsCodec(clip.codec, (t) => document.createElement('video').canPlayType(t)), [clip.codec])
+  // It was tried here, and the browser couldn't play it after all.
+  const [originalFails, setOriginalFails] = useState(false)
+  const canOriginal = playsOriginal && !originalFails
+  const [choice, setChoice] = useState<Choice>(readChoice)
+  const [autoVersion, setAutoVersion] = useState<Version>(() =>
+    autoStart({ kbps, playsOriginal, connection: (navigator as { connection?: Connection }).connection, struggle: readStruggle(), now: Date.now() }),
+  )
+  const chose = canOriginal || choice !== 'original' ? choice : 'auto'
+  const versionFor = (c: Choice): Version => (!hasLight ? 'original' : !canOriginal ? 'light' : c === 'auto' ? autoVersion : c)
+  const version = versionFor(chose)
+  const names: Record<Version, string> = {
+    original: pictureName(clip.width, clip.height) ?? 'Original',
+    light: pictureName(clip.web_width, clip.web_height) ?? 'Lighter',
+  }
+  const src = clipUrl(clip.id, 'video', { original: hasLight && version === 'original' })
 
   // Previous and next: the clips where it was opened from, newest first.
   const list = useMemo(() => {
@@ -296,11 +322,58 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     }, 250)
   }
 
-  const switchQuality = () => {
+  // Another version, from where this one is.
+  const holdPlace = () => {
     const v = video.current
-    resume.current = v ? { at: v.currentTime, play: !v.paused } : null
-    setOriginal((o) => !o)
+    // Playing, or still to start by itself: the next plays on.
+    const going = !!v && (!v.paused || (v.autoplay && v.played.length === 0 && !heldPaused.current))
+    resume.current = v ? { at: v.currentTime, play: going } : null
   }
+  const pick = (c: Choice) => {
+    saveChoice(c)
+    if (versionFor(c) !== version) holdPlace()
+    setChoice(c)
+  }
+  // The browser can't play the clip itself after all (a codec it didn't
+  // say it lacked): the lighter version, from here.
+  const originalFailed = () => {
+    if (!hasLight || version !== 'original') return
+    holdPlace()
+    setOriginalFails(true)
+    toast({ icon: <Info size={18} />, text: `This browser can’t play the original, so ${names.light} plays instead` })
+  }
+
+  // Auto, on the clip itself: if it stalls, the connection can't keep up,
+  // and the lighter version takes over from there (remembered a while, so
+  // the next clip as heavy starts with it).
+  useEffect(() => {
+    if (!hasLight || chose !== 'auto' || version !== 'original') return
+    const watch = new StallWatch()
+    const seeking = () => watch.seeked(performance.now())
+    const v0 = video.current
+    v0?.addEventListener('seeking', seeking)
+    const timer = window.setInterval(() => {
+      const v = video.current
+      if (!v) return
+      // Still to start by itself: the browser holds playing back until
+      // enough has come in, which a slow connection never brings.
+      const starting = v.paused && v.autoplay && v.played.length === 0 && !heldPaused.current && v.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA
+      // A hidden tab may be held back: not the connection's doing.
+      const state =
+        document.hidden || ((v.paused || v.ended) && !starting) ? 'idle' : starting || v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA ? 'waiting' : 'playing'
+      if (!watch.tick(performance.now(), state, aheadOf(v.buffered, v.currentTime))) return
+      window.clearInterval(timer)
+      saveStruggle({ kbps, at: Date.now() })
+      holdPlace()
+      setAutoVersion('light')
+      toast({ icon: <Gauge size={18} />, text: `Switched to ${names.light} to keep it playing` })
+    }, 250)
+    return () => {
+      window.clearInterval(timer)
+      v0?.removeEventListener('seeking', seeking)
+    }
+    // Once per version that plays (`names`, `kbps` and `toast` stay put).
+  }, [hasLight, chose, version, src])
 
   // The app's keys.
   useEffect(() => {
@@ -412,7 +485,6 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
             onSelect: toggleMarker,
           },
           'sep',
-          clip.has_web && { label: 'Original quality', checked: original, onSelect: switchQuality },
           { label: 'Download', icon: <DownloadSimple size={16} />, onSelect: () => actions.download([clip.id]) },
           edited &&
             clip.original_size > 0 && {
@@ -425,6 +497,18 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
           allHeld([clip]) && { label: 'Delete from cloud…', icon: <CloudX size={16} />, danger: true, onSelect: () => actions.askRemoveFromCloud([clip.id], moveOn) },
           { label: deleteWord([clip]), icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: removeClip },
         ]
+
+  // The versions, by their pictures: Auto (saying what it plays now), the
+  // clip itself, and the lighter one.
+  const qualityMenu = (): MenuEntry[] => [
+    { label: 'Auto', hint: chose === 'auto' ? names[version] : undefined, checked: chose === 'auto', onSelect: () => pick('auto') },
+    'sep',
+    { label: names.original, hint: 'Original', checked: chose === 'original', disabled: !canOriginal, onSelect: () => pick('original') },
+    { label: names.light, hint: names.light === names.original ? 'Lighter' : undefined, checked: chose === 'light', onSelect: () => pick('light') },
+    !canOriginal && {
+      note: !playsOriginal && codecName(clip.codec) ? `The original is ${codecName(clip.codec)}, which this browser can’t play.` : 'This browser couldn’t play the original.',
+    },
+  ]
 
   const speedMenu: MenuEntry[] = SPEEDS.map((s) => ({
     label: s === 1 ? '1×  Normal' : `${s}×`,
@@ -499,23 +583,36 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
           preload="auto"
           onLoadedMetadata={(e) => {
             const v = e.currentTarget
+            // Sound and no picture: a video codec this browser lacks.
+            if (v.videoWidth === 0 && clip.width > 0 && hasLight && version === 'original') {
+              originalFailed()
+              return
+            }
             if (Number.isFinite(v.duration)) setLength(v.duration)
             v.volume = sound.volume
             v.muted = sound.muted
             v.playbackRate = speed
             if (resume.current) {
               v.currentTime = resume.current.at
+              heldPaused.current = !resume.current.play
               if (!resume.current.play) v.pause()
               resume.current = null
             }
           }}
-          onPlay={() => setPlaying(true)}
+          onPlay={() => {
+            heldPaused.current = false
+            setPlaying(true)
+          }}
           onPause={() => {
             setPlaying(false)
             if (video.current) setTime(video.current.currentTime)
           }}
           onEnded={() => setPlaying(false)}
           onSeeked={(e) => setTime(e.currentTarget.currentTime)}
+          onError={(e) => {
+            const code = e.currentTarget.error?.code
+            if (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || code === MediaError.MEDIA_ERR_DECODE) originalFailed()
+          }}
         />
         {flash && (
           <span key={flash.n} className="flash" aria-hidden>
@@ -563,6 +660,11 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
             />
           </div>
           <div className="transport-r">
+            {hasLight && (
+              <Button kind="ghost" small className={version === 'light' ? 'quality on' : 'quality'} tip="Quality" onClick={(e) => showMenu(qualityMenu(), spotUnder(e.currentTarget, true))}>
+                {names[version]}
+              </Button>
+            )}
             <Button kind="ghost" small className={speed !== 1 ? 'on' : ''} tip="Speed" keys="< >" onClick={(e) => showMenu(speedMenu, spotUnder(e.currentTarget, true))}>
               {`${speed}×`}
             </Button>
