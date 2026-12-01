@@ -5,7 +5,9 @@
 # exists is left as it is.
 #
 # Uses the Stripe CLI as it's signed in (`stripe login`, then pick the
-# sandbox). For the live account, add --live to STRIPE (STRIPE="stripe --live").
+# sandbox). For the live account: `stripe switch <account> --live`, then run
+# this with STRIPE_LIVE=1 (the CLI wants --live after the command), and
+# `stripe switch` back to the sandbox after.
 #
 # The prices are what `src/billing.rs` says each plan costs; change both
 # together. They include VAT and sales tax: what's shown is what's paid.
@@ -16,22 +18,27 @@ set -eu
 STRIPE=${STRIPE:-stripe}
 TAX_CODE=${TAX_CODE:-txcd_10103000}
 
+# A Stripe CLI call, in live mode with STRIPE_LIVE set.
+s() {
+    $STRIPE "$@" ${STRIPE_LIVE:+--live}
+}
+
 # The id of an active price with this lookup key, if there is one.
 price_id() {
-    $STRIPE get /v1/prices -d "lookup_keys[]=$1" -d active=true | sed -n 's/^ *"id": "\(price_[^"]*\)".*/\1/p' | head -1
+    s get /v1/prices -d "lookup_keys[]=$1" -d active=true | sed -n 's/^ *"id": "\(price_[^"]*\)".*/\1/p' | head -1
 }
 
 # The product a plan's prices hang off: the one its monthly price is for,
 # else a new one. (Not found by searching: Stripe's search lags behind new
 # products by up to a minute.)
 product() { # key name storage
-    existing=$($STRIPE get /v1/prices -d "lookup_keys[]=$1_month" -d active=true |
+    existing=$(s get /v1/prices -d "lookup_keys[]=$1_month" -d active=true |
         sed -n 's/^ *"product": "\(prod_[^"]*\)".*/\1/p' | head -1)
     if [ -n "$existing" ]; then
         echo "$existing"
         return
     fi
-    $STRIPE post /v1/products -d "name=HasteClip $2" -d "description=$3 of cloud storage, and share links that never stop working" \
+    s post /v1/products -d "name=HasteClip $2" -d "description=$3 of cloud storage, and share links that never stop working" \
         -d "tax_code=$TAX_CODE" -d "metadata[plan]=$1" | sed -n 's/^ *"id": "\(prod_[^"]*\)".*/\1/p' | head -1
 }
 
@@ -40,7 +47,7 @@ price() { # product key interval cents
         echo "  $2_$3: already there"
         return
     fi
-    $STRIPE post /v1/prices -d "product=$1" -d "currency=usd" -d "unit_amount=$4" -d "recurring[interval]=$3" \
+    s post /v1/prices -d "product=$1" -d "currency=usd" -d "unit_amount=$4" -d "recurring[interval]=$3" \
         -d "lookup_key=$2_$3" -d "nickname=$2 $3ly" -d "tax_behavior=inclusive" >/dev/null
     echo "  $2_$3: made"
 }
@@ -62,9 +69,9 @@ price "$pro" pro year 9000
 # billing::waits says the same). The account's default portal settings are
 # updated (made, if it has none). Stripe only shows which products can be
 # switched between when asked: expand[]=features.subscription_update.products.
-config=$($STRIPE get /v1/billing_portal/configurations -d is_default=true -d limit=1 |
+config=$(s get /v1/billing_portal/configurations -d is_default=true -d limit=1 |
     sed -n 's/^ *"id": "\(bpc_[^"]*\)".*/\1/p' | head -1)
-$STRIPE post "/v1/billing_portal/configurations${config:+/$config}" \
+s post "/v1/billing_portal/configurations${config:+/$config}" \
     -d "business_profile[headline]=Your HasteClip plan" \
     -d "default_return_url=${APP_URL:-https://clips.hasteclip.com}/account" \
     -d "features[payment_method_update][enabled]=true" \
