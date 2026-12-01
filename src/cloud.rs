@@ -709,19 +709,31 @@ pub async fn rename_meta(app: &App, clip: &CloudClip, meta: &serde_json::Value, 
     Ok(version)
 }
 
-/// Change clip `id`'s details as they are now (`change` is given them):
-/// saved from the version read, read again and changed again if they were
-/// saved meanwhile, so neither change is lost.
-pub async fn change_meta(app: &App, account: &Account, id: &str, change: impl Fn(&mut serde_json::Value)) -> Result<(), ApiError> {
+/// Change clip `id`'s details as they are now (`change` is given the clip
+/// and them, and may say no). Made from version `from` of its details (as
+/// the web page last had them), it's saved only if they're still that
+/// version: saved since, it's refused (409) for the change to be made again
+/// on the latest. Without one, it's read and changed again if they were
+/// saved meanwhile. Either way, neither change is lost.
+pub async fn change_meta(
+    app: &App,
+    account: &Account,
+    id: &str,
+    from: Option<i64>,
+    change: impl Fn(&CloudClip, &mut serde_json::Value) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
     for _ in 0..5 {
         let clip = own(app, account, id).await?;
+        if from.is_some_and(|v| v != clip.meta_version) {
+            break;
+        }
         let mut meta = meta_of(app, &clip)?;
         if !meta.is_object() {
             meta = serde_json::json!({});
         }
-        change(&mut meta);
+        change(&clip, &mut meta)?;
         match rename_meta(app, &clip, &meta, Some(clip.meta_version)).await {
-            Err(e) if e.status() == StatusCode::CONFLICT => continue,
+            Err(e) if e.status() == StatusCode::CONFLICT && from.is_none() => continue,
             r => return r.map(drop),
         }
     }

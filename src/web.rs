@@ -1095,7 +1095,7 @@ pub async fn cloud_restore(State(app): State<Arc<App>>, headers: HeaderMap, Path
 }
 
 /// What the web app changes about a clip, each only if it's there.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 pub struct ClipChange {
     title: Option<String>,
     /// Its game folder; empty: none ("Other").
@@ -1128,15 +1128,13 @@ pub async fn cloud_change(
         Err(res) => return res,
     };
     let changed = async {
-        let clip = crate::cloud::own(&app, &account, &id).await?;
-        if c.version.is_some_and(|v| v != clip.meta_version) {
-            return Err(crate::api::ApiError::new(StatusCode::CONFLICT, crate::cloud::DETAILS_MOVED_ON));
-        }
-        let mut meta = crate::cloud::meta_of(&app, &clip)?;
-        let limit = marker_limit(&meta, f64::from(clip.duration_ms) / 1000.0);
-        apply_change(&mut meta, c, limit).map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))?;
-        // Saved only if nothing was saved since it was read.
-        crate::cloud::rename_meta(&app, &clip, &meta, Some(clip.meta_version)).await.map(drop)
+        // Made from the version the page had: refused if they were saved
+        // since (the page makes its change again on the latest).
+        crate::cloud::change_meta(&app, &account, &id, c.version, |clip, meta| {
+            let limit = marker_limit(meta, f64::from(clip.duration_ms) / 1000.0);
+            apply_change(meta, c.clone(), limit).map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))
+        })
+        .await
     };
     match changed.await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -1311,6 +1309,7 @@ mod tests {
             folder: Some("Valorant".into()),
             collections: Some(vec!["Best".into(), " best ".into(), "Funny".into(), "".into()]),
             markers: Some(vec![9.0, 2.0, 2.01, -1.0, f64::NAN, 99.0]),
+            version: None,
         };
         apply_change(&mut meta, change, 10.0).unwrap();
         assert_eq!(meta["file"], "clip_2026-11-30_10-00-00 - Clutch.mp4");
