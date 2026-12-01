@@ -1,0 +1,307 @@
+/* The account, Plans and deleting the account. */
+
+.section-head {
+  margin: 26px 0 10px 2px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.acard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-radius: var(--r-card);
+  background: var(--raise);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    var(--shadow-card);
+}
+.acard-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acard-line {
+  color: var(--text2);
+}
+.acard-line a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.acard-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.warn-text {
+  color: var(--warn);
+}
+.who {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: var(--r-card);
+  background: var(--control);
+  font-size: 17px;
+  font-weight: 600;
+}
+.who-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.who-words strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 600;
+}
+.who-words span {
+  color: var(--text3);
+  font-size: 12.5px;
+}
+.plan-name {
+  font-size: 17px;
+  font-weight: 600;
+}
+.plan-name.warn {
+  color: var(--warn);
+}
+.storage-big {
+  font-size: 17px;
+  font-weight: 600;
+}
+.storage-big .muted {
+  font-weight: 400;
+}
+.meter.big {
+  height: 10px;
+  border-radius: 5px;
+}
+.acard.rows {
+  gap: 0;
+  padding: 4px 16px;
+}
+.arow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 8px 0;
+}
+.arow + .arow {
+  border-top: 1px solid var(--line);
+}
+.arow-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--r-control);
+  background: var(--control);
+  color: var(--text2);
+}
+.arow-words {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.arow-words strong {
+  font-weight: 500;
+}
+.arow-words span {
+  color: var(--text3);
+  font-size: 12.5px;
+}
+.account-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 28px;
+  padding: 16px 2px 0;
+  border-top: 1px solid var(--line);
+  color: var(--text3);
+  font-size: 12.5px;
+}
+.account-foot nav {
+  display: flex;
+  gap: 16px;
+}
+.account-foot a:hover {
+  color: var(--text);
+}
+.danger-link {
+  color: var(--danger);
+}
+.account-foot .danger-link:hover {
+  color: var(--danger);
+  text-decoration: underline;
+}
+
+/* Deleting the account. */
+.delete h1 {
+  font-size: 22px;
+  font-weight: 600;
+}
+.delete .lead {
+  margin: 4px 0 18px;
+  color: var(--text2);
+}
+.consequences {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 20px;
+  padding-left: 20px;
+  color: var(--text2);
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+.check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--text);
+}
+
+/* Plans. */
+.plans-note {
+  margin: -4px 0 14px;
+  color: var(--warn);
+}
+.plans {
+  max-width: 900px;
+}
+.public .plans {
+  margin: 0 auto;
+}
+.plans h1 {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.plans .lead {
+  margin: 8px 0 18px;
+  color: var(--text2);
+}
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  margin-bottom: 16px;
+  padding: 3px;
+  border-radius: var(--r-card);
+  background: var(--control);
+}
+.seg button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--text2);
+  font-weight: 500;
+  cursor: pointer;
+}
+.seg button[aria-checked='true'] {
+  background: var(--seg-on);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+.plan-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 760px) {
+  .plan-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--raise);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.plan-card.featured {
+  box-shadow: inset 0 0 0 1.5px var(--line2);
+}
+.plan-card h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.yours {
+  color: var(--text3);
+  font-size: 12px;
+  font-weight: 500;
+}
+.price {
+  margin-top: 6px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.price span {
+  color: var(--text3);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.note {
+  color: var(--text3);
+  font-size: 12px;
+}
+.plan-card ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  margin: 14px 0 16px;
+  padding: 0;
+  list-style: none;
+  color: var(--text2);
+  font-size: 12.5px;
+}
+.plan-card li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.plan-card li svg {
+  flex: none;
+  transform: translateY(1px);
+}
+.fine {
+  margin-top: 14px;
+  font-size: 12.5px;
+}
+.share-link {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}

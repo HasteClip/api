@@ -1,0 +1,83 @@
+/* The desktop app's palettes (crates/app/src/theme.rs), light and dark,
+   following the system as the app does by default. Greyscale on purpose:
+   the footage is the only colourful thing on screen. Colour is kept for
+   meaning (amber: attention and your markers; red: destructive). */
+
+:root {
+  color-scheme: light dark;
+  --ground: #ecedf0;
+  --base: #f8f8f9;
+  --raise: #ffffff;
+  --raise2: #f2f3f5;
+  --control: #e9eaed;
+  --control-h: #dfe0e4;
+  --sel: #ffffff;
+  --seg-on: #ffffff;
+  --line: rgb(16 18 24 / 0.08);
+  --line2: rgb(16 18 24 / 0.14);
+  --text: #17181b;
+  --text2: #5a5d66;
+  --text3: #90939b;
+  --quiet: rgb(23 24 27 / 0.5);
+  --primary: #17181b;
+  --primary-fg: #ffffff;
+  --live: #12a467;
+  --warn: #b07615;
+  --danger: #d23b3b;
+  /* A filled destructive button: the app's recording red, stronger than the
+     text red (`danger_button`, Kind::Stop). */
+  --danger-fill: #e0362f;
+  --stage: #0a0a0b;
+  --pop: #ffffff;
+  --wave: #56607a;
+  --sb-sel: rgb(16 18 24 / 0.045);
+  --sb-hover: rgb(255 255 255 / 0.4);
+  --scrim: rgb(20 22 30 / 0.22);
+  --glass-tint: rgb(250 250 251 / 0.36);
+  --after-head: rgb(248 248 249 / 0.5);
+  --shadow-pop: 0 10px 30px rgb(16 18 24 / 0.14), 0 0 0 1px rgb(16 18 24 / 0.08);
+  --shadow-card: 0 1px 2px rgb(16 18 24 / 0.06);
+
+  --r-pill: 4px;
+  --r-control: 6px;
+  --r-card: 8px;
+  --r-dialog: 10px;
+  --ease: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --t-hover: 120ms;
+  --t-move: 200ms;
+  --t-in: 280ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #111215;
+    --base: #17181b;
+    --raise: #1e1f23;
+    --raise2: #25262b;
+    --control: #2a2b30;
+    --control-h: #34353b;
+    --sel: rgb(255 255 255 / 0.075);
+    --seg-on: #3b3c43;
+    --line: rgb(255 255 255 / 0.065);
+    --line2: rgb(255 255 255 / 0.11);
+    --text: #ececee;
+    --text2: #a2a4ab;
+    --text3: #6e7179;
+    --quiet: rgb(236 236 238 / 0.62);
+    --primary: #f2f2f3;
+    --primary-fg: #141518;
+    --live: #3dd68c;
+    --warn: #f2b544;
+    --danger: #ff6b6b;
+    --danger-fill: #ff5050;
+    --pop: #222328;
+    --wave: #aab6d6;
+    --sb-sel: rgb(0 0 0 / 0.12);
+    --sb-hover: rgb(255 255 255 / 0.06);
+    --scrim: rgb(6 7 9 / 0.5);
+    --glass-tint: rgb(24 25 29 / 0.22);
+    --after-head: rgb(10 11 14 / 0.45);
+    --shadow-pop: 0 14px 40px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.07);
+    --shadow-card: none;
+  }
+}

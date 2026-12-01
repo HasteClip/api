@@ -133,6 +133,7 @@ h1 {
 
 .meta { margin: 6px 0 0; color: var(--ink-2); }
 
+.info .links { display: flex; gap: 16px; }
 .report {
   padding-top: 6px;
   color: var(--ink-3);

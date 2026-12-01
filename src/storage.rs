@@ -29,6 +29,8 @@ pub const UPLOAD_LINK_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 /// same link comes back all hour, and browsers and Discord can cache it) and
 /// stay good for an hour after it.
 const WATCH_WINDOW: i64 = 60 * 60;
+/// How long a link to download a cloud file stays good (to start the download).
+const DOWNLOAD_LINK_LIFE: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long the server's own requests are signed for.
 const REQUEST_LIFE: Duration = Duration::from_secs(60);
 /// How long a browser may keep a file once it has it (the link itself
@@ -52,7 +54,8 @@ pub type Result<T> = std::result::Result<T, String>;
 
 impl Storage {
     pub fn new(cfg: &config::S3) -> Result<Self> {
-        let bucket = Bucket::new(cfg.endpoint.clone(), UrlStyle::VirtualHost, cfg.bucket.clone(), cfg.region.clone())
+        let style = if cfg.path_style { UrlStyle::Path } else { UrlStyle::VirtualHost };
+        let bucket = Bucket::new(cfg.endpoint.clone(), style, cfg.bucket.clone(), cfg.region.clone())
             .map_err(|e| format!("bucket: {e}"))?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
@@ -106,10 +109,16 @@ impl Storage {
 
     /// Start uploading a video in parts; returns the upload's id.
     pub async fn start_upload(&self, key: &str) -> Result<String> {
+        self.start_upload_as(key, "video/mp4").await
+    }
+
+    /// Start uploading a file of this type in parts (a cloud clip's are
+    /// encrypted: `application/octet-stream`).
+    pub async fn start_upload_as(&self, key: &str, content_type: &str) -> Result<String> {
         let mut action = CreateMultipartUpload::new(&self.bucket, Some(&self.credentials), key);
-        action.headers_mut().insert("content-type", "video/mp4");
+        action.headers_mut().insert("content-type", content_type.to_owned());
         let url = action.sign(REQUEST_LIFE);
-        let res = check(self.send(self.http.post(url).header("content-type", "video/mp4")).await?, "start the upload")
+        let res = check(self.send(self.http.post(url).header("content-type", content_type)).await?, "start the upload")
             .await?;
         let body = res.text().await.map_err(|e| format!("start the upload: {e}"))?;
         let parsed = CreateMultipartUpload::parse_response(&body).map_err(|e| format!("start the upload: {e}"))?;
@@ -132,10 +141,21 @@ impl Storage {
 
     /// A link to upload a JPEG of exactly `size` bytes to `key`.
     pub fn jpeg_link(&self, key: &str, size: u64) -> Url {
+        self.put_link(key, "image/jpeg", size)
+    }
+
+    /// A link to upload a file of this type, of exactly `size` bytes, to `key`.
+    pub fn put_link(&self, key: &str, content_type: &str, size: u64) -> Url {
         let mut action = PutObject::new(&self.bucket, Some(&self.credentials), key);
-        action.headers_mut().insert("content-type", "image/jpeg");
+        action.headers_mut().insert("content-type", content_type.to_owned());
         action.headers_mut().insert("content-length", size.to_string());
         action.sign(UPLOAD_LINK_LIFE)
+    }
+
+    /// A link to download the file at `key` (an encrypted cloud file, to the
+    /// app, which has its key): good for long enough to start a big download.
+    pub fn download_link(&self, key: &str) -> Url {
+        GetObject::new(&self.bucket, Some(&self.credentials), key).sign(DOWNLOAD_LINK_LIFE)
     }
 
     /// Put the uploaded parts together into the video (`etags` in part order,

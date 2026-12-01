@@ -37,7 +37,10 @@
     <h1>{{ title }}</h1>
     <p class="meta">{{ meta }}</p>
   </div>
-  <a class="report" href="/{{ id }}/report">Report</a>
+  <div class="links">
+    {% if let Some((label, href)) = switch %}<a class="report" href="{{ href }}">{{ label }}</a>{% endif %}
+    <a class="report" href="/{{ id }}/report">Report</a>
+  </div>
 </div>
 <aside class="made">
   <p><strong>Shared with HasteClip</strong>Keep a replay buffer running, press a key when something happens, and share it. Free, no account, no watermark.</p>
