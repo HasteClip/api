@@ -139,7 +139,17 @@ async fn run() -> Result<(), String> {
     // tries at codes (each code has its own five, too).
     let emails = limits::limit(Duration::from_secs(60), 10);
     let codes = limits::limit(Duration::from_secs(5), 20);
-    limits::spawn_cleanup(vec![sign_ups.clone(), reports.clone(), calls.clone(), emails.clone(), codes.clone()]);
+    // What signed-in computers do (the app's cloud, links and account): a
+    // computer signing in to a big library asks for its clips' pictures, its
+    // backups go up, and many can share an address (a home, a phone
+    // network's). So each computer is counted on its own, and an address
+    // only against floods, well above what a home's computers do together.
+    let per_computer = limits::limit_by(limits::Caller, Duration::from_millis(250), 120);
+    let per_address = limits::limit(Duration::from_millis(50), 600);
+    limits::spawn_cleanup(
+        vec![sign_ups.clone(), reports.clone(), calls.clone(), emails.clone(), codes.clone(), per_address.clone()],
+        vec![per_computer.clone()],
+    );
 
     // The web app (clips.hasteclip.com): its JSON, the steps that are the
     // server's own, then its files (any other address is its page).
@@ -219,7 +229,8 @@ async fn run() -> Result<(), String> {
                 .route("/v1/cloud/clips/{id}/link", post(cloud::link))
                 .route("/v1/cloud/clips/{id}/play", post(cloud::play_links))
                 .route("/v1/cloud/play/{id}/{which}", get(cloud::played))
-                .layer(limits::layer(&calls)),
+                .layer(limits::layer(&per_computer))
+                .layer(limits::layer(&per_address)),
         )
         .route("/v1/auth/token", post(account_api::token).layer(limits::layer(&codes)))
         .route("/v1/billing/webhook", post(account_api::webhook))

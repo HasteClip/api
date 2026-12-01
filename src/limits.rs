@@ -1,13 +1,14 @@
 //! Rate limits, per address, kept in memory (nothing about addresses is
 //! written anywhere).
 
+use std::hash::BuildHasher;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Request, Response, StatusCode};
+use axum::http::{HeaderValue, Request, Response, StatusCode, header};
 use axum::response::IntoResponse;
 use governor::middleware::NoOpMiddleware;
 use tower_governor::governor::{GovernorConfig, GovernorConfigBuilder};
@@ -99,13 +100,53 @@ fn is_cloudflare(ip: IpAddr) -> bool {
     })
 }
 
-type Config = GovernorConfig<ClientIp, NoOpMiddleware>;
+/// Who's asking, for what signed-in computers do (the app's cloud, links
+/// and account): the computer, by its token (each sign-in has its own), or
+/// without one, its address (as [`ClientIp`]). Many people can share an
+/// address (a home, a phone network's), and one's computers shouldn't use up
+/// another's calls. The token itself isn't kept: a keyed hash of it, the
+/// key made when the server starts.
+#[derive(Clone, Copy)]
+pub struct Caller;
 
-/// Up to `burst` requests at once, then one more every `every`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CallerKey {
+    Computer(u64),
+    Address(IpAddr),
+}
+
+impl KeyExtractor for Caller {
+    type Key = CallerKey;
+
+    fn extract<T>(&self, req: &Request<T>) -> Result<CallerKey, GovernorError> {
+        static KEYS: OnceLock<std::hash::RandomState> = OnceLock::new();
+        let token = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        match token {
+            Some(t) => Ok(CallerKey::Computer(KEYS.get_or_init(std::hash::RandomState::new).hash_one(t))),
+            None => ClientIp.extract(req).map(CallerKey::Address),
+        }
+    }
+}
+
+type Config<K = ClientIp> = GovernorConfig<K, NoOpMiddleware>;
+
+/// Up to `burst` requests at once from an address, then one more every
+/// `every`.
 pub fn limit(every: Duration, burst: u32) -> Arc<Config> {
+    limit_by(ClientIp, every, burst)
+}
+
+/// The same, counted by `key` (an address, or a [`Caller`]).
+pub fn limit_by<K: KeyExtractor>(key: K, every: Duration, burst: u32) -> Arc<Config<K>> {
     Arc::new(
         GovernorConfigBuilder::default()
-            .key_extractor(ClientIp)
+            .key_extractor(key)
             .period(every)
             .burst_size(burst)
             .finish()
@@ -113,38 +154,45 @@ pub fn limit(every: Duration, burst: u32) -> Arc<Config> {
     )
 }
 
-pub fn layer(config: &Arc<Config>) -> GovernorLayer<ClientIp, NoOpMiddleware, Body> {
+pub fn layer<K: KeyExtractor>(config: &Arc<Config<K>>) -> GovernorLayer<K, NoOpMiddleware, Body> {
     GovernorLayer::new(config.clone()).error_handler(too_many)
 }
 
-/// Forget addresses that haven't been seen in a while, every minute.
-pub fn spawn_cleanup(configs: Vec<Arc<Config>>) {
+/// Forget addresses and computers that haven't been seen in a while, every
+/// minute.
+pub fn spawn_cleanup(by_address: Vec<Arc<Config>>, by_caller: Vec<Arc<Config<Caller>>>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
             tick.tick().await;
-            for c in &configs {
+            for c in &by_address {
+                c.limiter().retain_recent();
+            }
+            for c in &by_caller {
                 c.limiter().retain_recent();
             }
         }
     });
 }
 
+/// Turned away: when to try again, in words and as `Retry-After` (whole
+/// seconds, at least one, so a client that waits it gets through).
 fn too_many(e: GovernorError) -> Response<Body> {
-    let message = match e {
-        GovernorError::TooManyRequests { wait_time, .. } => {
-            format!(
-                "Too many requests. Try again in {}.",
-                if wait_time > 90 {
-                    format!("{} minutes", wait_time.div_ceil(60))
-                } else {
-                    format!("{wait_time} seconds")
-                }
-            )
-        }
-        _ => "Too many requests.".into(),
+    let wait = match e {
+        GovernorError::TooManyRequests { wait_time, .. } => Some(wait_time.max(1)),
+        _ => None,
     };
-    (StatusCode::TOO_MANY_REQUESTS, axum::Json(serde_json::json!({ "error": message }))).into_response()
+    let message = match wait {
+        Some(1) => "Too many requests. Try again in a moment.".to_owned(),
+        Some(secs) if secs > 90 => format!("Too many requests. Try again in {} minutes.", secs.div_ceil(60)),
+        Some(secs) => format!("Too many requests. Try again in {secs} seconds."),
+        None => "Too many requests.".to_owned(),
+    };
+    let mut res = (StatusCode::TOO_MANY_REQUESTS, axum::Json(serde_json::json!({ "error": message }))).into_response();
+    if let Some(secs) = wait {
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
+    }
+    res
 }
 
 #[cfg(test)]
@@ -217,6 +265,38 @@ mod tests {
         for ip in ["173.245.64.0", "104.15.255.255", "2.28.103.251", "127.0.0.1", "2606:4701::1", "2a06:98c8::1", "::1"]
         {
             assert!(!is_cloudflare(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    fn caller(token: Option<&str>, address: &str) -> CallerKey {
+        let mut req = Request::builder().header("x-forwarded-for", address);
+        if let Some(t) = token {
+            req = req.header("authorization", format!("Bearer {t}"));
+        }
+        Caller.extract(&req.body(()).unwrap()).unwrap()
+    }
+
+    /// Computers sharing an address are counted apart, each by its own
+    /// sign-in; a request without one, by its address.
+    #[test]
+    fn signed_in_computers_count_on_their_own() {
+        let (home, other) = ("203.0.113.9", "198.51.100.7");
+        assert_ne!(caller(Some("token-a"), home), caller(Some("token-b"), home));
+        assert_eq!(caller(Some("token-a"), home), caller(Some("token-a"), other), "the same computer, wherever it is");
+        assert!(matches!(caller(Some("token-a"), home), CallerKey::Computer(_)));
+        assert_eq!(caller(None, home), CallerKey::Address(home.parse().unwrap()));
+        assert_eq!(caller(Some(" "), home), CallerKey::Address(home.parse().unwrap()), "an empty token is none");
+    }
+
+    /// A 429 says when to come back, in words and in `Retry-After`: never
+    /// "0 seconds" (the limiter rounds down), at least one second.
+    #[test]
+    fn turned_away_says_when_to_come_back() {
+        let turned = |wait_time| too_many(GovernorError::TooManyRequests { wait_time, headers: None });
+        for (wait, after) in [(0, "1"), (1, "1"), (12, "12"), (600, "600")] {
+            let res = turned(wait);
+            assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(res.headers()[header::RETRY_AFTER], after, "after {wait} s");
         }
     }
 }

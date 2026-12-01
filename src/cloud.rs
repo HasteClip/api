@@ -116,6 +116,10 @@ pub struct Storage {
     quota: i64,
     writable: bool,
     kept_until: Option<String>,
+    /// The account's change count (see `changes.rs`) as this was asked:
+    /// the list asked for after it has every change up to it, so the app
+    /// knows which changes it has heard of a look has had already.
+    version: i64,
 }
 
 pub async fn storage(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Storage>, ApiError> {
@@ -124,8 +128,9 @@ pub async fn storage(State(app): State<Arc<App>>, signed: Signed) -> Result<Json
 
 pub async fn storage_of(app: &App, account: &Account) -> Result<Storage, ApiError> {
     master(app)?;
+    let version = crate::db::accounts::cloud_version(&app.db, account.id).await?;
     let r = room(app, account).await?;
-    Ok(Storage { used: r.used, quota: r.quota, writable: r.writable, kept_until: rfc3339(r.kept_until) })
+    Ok(Storage { used: r.used, quota: r.quota, writable: r.writable, kept_until: rfc3339(r.kept_until), version })
 }
 
 /// A clip's details, as the app sends them (JSON of its own) and as they're
