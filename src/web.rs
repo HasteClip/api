@@ -841,6 +841,58 @@ pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(i
     }
 }
 
+// Collections (see `collections.rs`).
+
+pub async fn cloud_collections(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::collections::list_of(&app, &account).await {
+        Ok(l) => json(&l),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Make a collection, or rename it.
+pub async fn cloud_collection_put(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(n): Json<crate::collections::Named>,
+) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::collections::put(&app, &account, &id, &n.name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Delete a collection (its clips stay).
+pub async fn cloud_collection_delete(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !from_us(&app, &headers) {
+        return forbidden();
+    }
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::collections::remove(&app, &account, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 /// The clip's waveform, for the player.
 pub async fn cloud_wave(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let account = match account_of(&app, &headers).await {
