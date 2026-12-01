@@ -12,7 +12,6 @@ import {
   FolderSimplePlus,
   LinkSimple,
   MagnifyingGlass,
-  Monitor,
   SquaresFour,
   Trash,
   X,
@@ -29,6 +28,7 @@ import { Button, ButtonLink } from '../ui/Button'
 import { Menu, spotUnder, useMenu, type MenuEntry } from '../ui/Menu'
 import { useClipActions } from './actions'
 import { Card } from './Card'
+import { GameIcon } from './GameIcon'
 import {
   byDay,
   filterName,
@@ -259,7 +259,7 @@ export function Library({ filter }: { filter: Filter }) {
       actions.folders.length > 0 && { heading: 'Games' },
       ...actions.folders.map((name) => ({
         label: name,
-        icon: name === 'Desktop' ? <Monitor size={16} weight="fill" /> : <FolderSimple size={16} />,
+        icon: <GameIcon name={name} size={16} />,
         keys: n({ kind: 'folder', name }),
         onSelect: go({ kind: 'folder', name }),
       })),

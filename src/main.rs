@@ -19,6 +19,7 @@ mod config;
 mod crypt;
 mod db;
 mod email;
+mod games;
 mod hourly;
 mod ids;
 mod limits;
@@ -63,6 +64,8 @@ pub struct App {
     pub http: reqwest::Client,
     /// Stripe's prices, found once.
     pub prices: billing::Prices,
+    /// Games' icons, from Discord's list (see `games.rs`).
+    pub games: games::Games,
 }
 
 impl App {
@@ -108,6 +111,7 @@ async fn run() -> Result<(), String> {
         status: Status::default(),
         http,
         prices: billing::Prices::default(),
+        games: games::Games::default(),
     });
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -153,6 +157,7 @@ async fn run() -> Result<(), String> {
         .route("/api/cloud/clips/{id}", axum::routing::patch(web::cloud_change).delete(web::cloud_delete))
         .route("/api/cloud/clips/{id}/thumb", get(web::cloud_thumb))
         .route("/api/cloud/clips/{id}/wave", get(web::cloud_wave))
+        .route("/api/games/{folder}/icon", get(web::game_icon))
         .route("/api/cloud/clips/{id}/video", get(web::cloud_video))
         .route("/api/cloud/clips/{id}/download", get(web::cloud_download))
         .route(

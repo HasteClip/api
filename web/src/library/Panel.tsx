@@ -3,20 +3,14 @@
 // game folders and the collections, each with its count. Clips dragged onto
 // a folder move there; onto a collection, they're added to it.
 
-import { FolderSimple, FolderSimplePlus, LinkSimple, MagnifyingGlass, Monitor, Plus, SquaresFour, Trash, X } from '@phosphor-icons/react'
+import { FolderSimple, FolderSimplePlus, LinkSimple, MagnifyingGlass, Plus, SquaresFour, Trash, X } from '@phosphor-icons/react'
 import { forwardRef, useState, type DragEvent, type ReactNode } from 'react'
 import { clipUrl, type CloudClip, type Storage } from '../api'
 import { bytes, storage as storageText } from '../format'
 import { Link } from '../router'
 import { DRAG_TYPE } from './Card'
+import { GameIcon } from './GameIcon'
 import { filterPath, folderOf, inFilter, isLive, type Filter } from './model'
-
-/** Two letters for a game with no picture: "Counter-Strike 2" is "C2". */
-function initials(name: string) {
-  const words = name.split(/[\s\-_:]+/).filter(Boolean)
-  const pick = words.length > 1 ? words[0][0] + words[words.length - 1][0] : name.slice(0, 2)
-  return pick.toUpperCase()
-}
 
 const same = (a: Filter, b: Filter) => filterPath(a) === filterPath(b)
 
@@ -136,7 +130,7 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
               key={name}
               to={{ kind: 'folder', name }}
               current={current}
-              icon={name === 'Desktop' ? <Monitor size={18} weight="fill" /> : <span className="initials">{initials(name)}</span>}
+              icon={<GameIcon name={name} />}
               label={name}
               count={n({ kind: 'folder', name })}
               search={search}

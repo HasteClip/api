@@ -6,6 +6,7 @@ import { CheckCircle, Circle, Export, LinkSimple, Scissors, CloudArrowUp } from 
 import { memo, type DragEvent, type MouseEvent } from 'react'
 import { clipUrl, type CloudClip } from '../api'
 import { clipSize, date, length, savedAt } from '../format'
+import { GameIcon } from './GameIcon'
 import { isEdited, folderOf, titleOf } from './model'
 
 /** What's carried when cards are dragged (their ids, a line each). */
@@ -29,13 +30,14 @@ export const Card = memo(function Card({ clip, href, selected, selecting, goesOn
   const title = titleOf(clip)
   const uploading = clip.state !== 'ready'
   const kept = clip.size - clip.original_size
-  const game = folderOf(clip) ?? 'Other'
+  const folder = folderOf(clip)
+  const game = folder ?? 'Other'
 
   const drag = (e: DragEvent) => {
     const ids = dragIds()
     e.dataTransfer.setData(DRAG_TYPE, ids.join('\n'))
     e.dataTransfer.effectAllowed = 'copyMove'
-    const pic = (e.currentTarget as HTMLElement).querySelector('img')
+    const pic = (e.currentTarget as HTMLElement).querySelector('.card-pic img, img')
     if (pic) e.dataTransfer.setDragImage(pic, 64, 36)
   }
 
@@ -99,7 +101,10 @@ export const Card = memo(function Card({ clip, href, selected, selecting, goesOn
             <span>Goes for good on {date(goesOn)}</span>
           ) : (
             <>
-              <span className="card-game">{game}</span>
+              <span className="card-game">
+                <GameIcon name={folder} size={15} />
+                <span>{game}</span>
+              </span>
               <span className="card-size tnum" title={clip.recorded_at ? savedAt(clip.recorded_at) : undefined}>
                 {clipSize(kept)}
                 {clip.original_size > 0 && <span className="card-orig"> ({clipSize(clip.original_size)})</span>}

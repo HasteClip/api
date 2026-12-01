@@ -864,6 +864,27 @@ pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(i
     }
 }
 
+/// A game folder's icon, as the desktop app shows it (Discord's, passed on:
+/// see `games.rs`). Only for someone signed in: it isn't a way for anyone
+/// to reach Discord through us.
+pub async fn game_icon(State(app): State<Arc<App>>, headers: HeaderMap, Path(folder): Path<String>) -> Response {
+    if let Err(res) = account_of(&app, &headers).await {
+        return res;
+    }
+    match app.games.icon(&app, &folder).await {
+        Some(png) => (
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+                (header::HeaderName::from_static("cdn-cache-control"), "no-store"),
+            ],
+            png,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// The clip's waveform, for the player.
 pub async fn cloud_wave(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let account = match account_of(&app, &headers).await {
@@ -1044,8 +1065,7 @@ pub async fn cloud_change(
         let clip = crate::cloud::own(&app, &account, &id).await?;
         let mut meta = crate::cloud::meta_of(&app, &clip)?;
         let limit = marker_limit(&meta, f64::from(clip.duration_ms) / 1000.0);
-        apply_change(&mut meta, c, limit)
-            .map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))?;
+        apply_change(&mut meta, c, limit).map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))?;
         crate::cloud::rename_meta(&app, &clip, &meta).await
     };
     match changed.await {
