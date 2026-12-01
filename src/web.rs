@@ -869,7 +869,7 @@ pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(i
 /// to reach Discord through us.
 pub async fn game_icon(State(app): State<Arc<App>>, headers: HeaderMap, Path(folder): Path<String>) -> Response {
     if let Err(res) = account_of(&app, &headers).await {
-        return res;
+        return *res;
     }
     match app.games.icon(&app, &folder).await {
         Some(png) => (
@@ -1027,7 +1027,7 @@ pub async fn cloud_unlink(State(app): State<Arc<App>>, headers: HeaderMap, Path(
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let stopped = async {
         let clip = crate::cloud::own(&app, &account, &id).await?;
