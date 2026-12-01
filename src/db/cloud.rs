@@ -38,6 +38,8 @@ pub struct CloudClip {
     pub recorded_at: OffsetDateTime,
     pub deleted_at: Option<OffsetDateTime>,
     pub replaces: Option<String>,
+    /// It has a waveform (not loaded with it: see [`wave_of`]).
+    pub has_wave: bool,
 }
 
 impl CloudClip {
@@ -59,10 +61,24 @@ macro_rules! cloud_clips {
             "select id, account_id, state, wrapped_key, meta, video_key, video_size, web_key, web_size, thumb_key, ",
             "thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, height, ",
             "fps, recorded_at, ",
-            "deleted_at, replaces from cloud_clips ",
+            "deleted_at, replaces, (wave is not null) as has_wave from cloud_clips ",
             $rest
         )
     };
+}
+
+/// Keep a clip's waveform (sealed).
+pub async fn set_wave(db: &PgPool, id: &str, sealed: &[u8]) -> sqlx::Result<()> {
+    sqlx::query("update cloud_clips set wave = $2 where id = $1").bind(id).bind(sealed).execute(db).await.map(drop)
+}
+
+/// A clip's waveform (sealed), if it has one.
+pub async fn wave_of(db: &PgPool, id: &str) -> sqlx::Result<Option<Vec<u8>>> {
+    sqlx::query_scalar::<_, Option<Vec<u8>>>("select wave from cloud_clips where id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map(Option::flatten)
 }
 
 pub struct NewCloudClip<'a> {

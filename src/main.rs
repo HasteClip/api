@@ -152,6 +152,7 @@ async fn run() -> Result<(), String> {
         .route("/api/cloud/clips", get(web::cloud_clips))
         .route("/api/cloud/clips/{id}", axum::routing::patch(web::cloud_change).delete(web::cloud_delete))
         .route("/api/cloud/clips/{id}/thumb", get(web::cloud_thumb))
+        .route("/api/cloud/clips/{id}/wave", get(web::cloud_wave))
         .route("/api/cloud/clips/{id}/video", get(web::cloud_video))
         .route("/api/cloud/clips/{id}/download", get(web::cloud_download))
         .route(
@@ -192,6 +193,7 @@ async fn run() -> Result<(), String> {
                 .route("/v1/cloud/clips/{id}/complete", post(cloud::complete))
                 .route("/v1/cloud/clips/{id}/download", get(cloud::download))
                 .route("/v1/cloud/clips/{id}/thumb", get(cloud::thumb))
+                .route("/v1/cloud/clips/{id}/wave", axum::routing::put(cloud::put_wave))
                 .route("/v1/cloud/clips/{id}/restore", post(cloud::restore))
                 .route("/v1/cloud/clips/{id}/link", post(cloud::link))
                 .route("/v1/cloud/clips/{id}/play", post(cloud::play_links))
