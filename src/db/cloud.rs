@@ -193,13 +193,15 @@ pub async fn set_meta(db: &PgPool, id: &str, meta: &[u8], from: Option<i64>) -> 
 /// Into Recently deleted (`true`), or back out of it.
 /// Into Recently deleted (`everywhere`, or only from the cloud), or back out.
 pub async fn set_deleted(db: &PgPool, id: &str, deleted: bool, everywhere: bool) -> sqlx::Result<()> {
-    sqlx::query("update cloud_clips set deleted_at = case when $2 then now() end, deleted_everywhere = $3 where id = $1")
-        .bind(id)
-        .bind(deleted)
-        .bind(everywhere || !deleted)
-        .execute(db)
-        .await
-        .map(drop)
+    sqlx::query(
+        "update cloud_clips set deleted_at = case when $2 then now() end, deleted_everywhere = $3 where id = $1",
+    )
+    .bind(id)
+    .bind(deleted)
+    .bind(everywhere || !deleted)
+    .execute(db)
+    .await
+    .map(drop)
 }
 
 /// What computer `session` has now (those of `ids` that are the account's
@@ -208,7 +210,11 @@ pub async fn set_held(db: &PgPool, account_id: i64, session: i64, ids: &[String]
     let mut tx = db.begin().await?;
     // Only what changed: each change is word to the account's other
     // computers and the web (see `changes.rs`).
-    sqlx::query("delete from cloud_held where session_id = $1 and not (clip_id = any($2))").bind(session).bind(ids).execute(&mut *tx).await?;
+    sqlx::query("delete from cloud_held where session_id = $1 and not (clip_id = any($2))")
+        .bind(session)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "insert into cloud_held (session_id, clip_id) select $1, id from cloud_clips \
          where account_id = $2 and id = any($3) on conflict do nothing",
@@ -224,7 +230,12 @@ pub async fn set_held(db: &PgPool, account_id: i64, session: i64, ids: &[String]
 
 /// The account's clips its computers have, as (clip, computer's name): each
 /// computer that said so within `days`, but `except` (the one asking).
-pub async fn holders(db: &PgPool, account_id: i64, except: Option<i64>, days: i32) -> sqlx::Result<Vec<(String, String)>> {
+pub async fn holders(
+    db: &PgPool,
+    account_id: i64,
+    except: Option<i64>,
+    days: i32,
+) -> sqlx::Result<Vec<(String, String)>> {
     sqlx::query_as(
         "select h.clip_id, s.device from cloud_held h join sessions s on s.id = h.session_id \
          where s.account_id = $1 and s.kind = 'app' and s.held_at > now() - make_interval(days => $3) \
@@ -463,7 +474,11 @@ mod tests {
         assert_eq!(pairs(holders(&db, a, Some(mac), 30).await.unwrap()), ["c2 Ana's PC"]);
         assert!(is_held(&db, a, "c1", 30).await.unwrap());
         // Not heard from for a while: it doesn't count.
-        sqlx::query("update sessions set held_at = now() - interval '31 days' where id = $1").bind(mac).execute(&db).await.unwrap();
+        sqlx::query("update sessions set held_at = now() - interval '31 days' where id = $1")
+            .bind(mac)
+            .execute(&db)
+            .await
+            .unwrap();
         assert!(!is_held(&db, a, "c1", 30).await.unwrap());
         // Deleted from the cloud only, then back: as any clip again.
         set_deleted(&db, "c2", true, false).await.unwrap();
@@ -508,7 +523,11 @@ mod tests {
         add(&db, &clip("c2", a, &none)).await.unwrap();
         set_held(&db, a, mac, &["c2".into()]).await.unwrap();
         crate::db::collections::put(&db, a, "col", b"name").await.unwrap();
-        sqlx::query("delete from accounts where id = $1").bind(a).execute(&db).await.expect("deleting an account still works");
+        sqlx::query("delete from accounts where id = $1")
+            .bind(a)
+            .execute(&db)
+            .await
+            .expect("deleting an account still works");
     }
 
     #[sqlx::test]

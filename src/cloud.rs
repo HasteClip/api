@@ -216,7 +216,9 @@ pub async fn list_of(app: &App, account: &Account, asking: Option<i64>) -> Resul
     }
     let mut out = Vec::with_capacity(clips.len());
     for c in &clips {
-        out.push(listed(app, c, replaced.remove(&c.id).unwrap_or_default(), held.remove(&c.id).unwrap_or_default()).await?);
+        out.push(
+            listed(app, c, replaced.remove(&c.id).unwrap_or_default(), held.remove(&c.id).unwrap_or_default()).await?,
+        );
     }
     Ok(out)
 }
@@ -233,7 +235,11 @@ pub struct Held {
 }
 
 /// The clips this computer has, as they are in the cloud.
-pub async fn put_held(State(app): State<Arc<App>>, signed: Signed, Json(h): Json<Held>) -> Result<StatusCode, ApiError> {
+pub async fn put_held(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Json(h): Json<Held>,
+) -> Result<StatusCode, ApiError> {
     if signed.session.kind != "app" {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Only HasteClip on a computer has clips."));
     }
@@ -691,7 +697,12 @@ pub const DETAILS_MOVED_ON: &str = "Its details changed elsewhere meanwhile.";
 /// New details for a clip, if they were made from version `from` of its
 /// details (any, without one): saved since, refused with 409, to be merged
 /// with those first. Its link's page says the new name too.
-pub async fn rename_meta(app: &App, clip: &CloudClip, meta: &serde_json::Value, from: Option<i64>) -> Result<i64, ApiError> {
+pub async fn rename_meta(
+    app: &App,
+    clip: &CloudClip,
+    meta: &serde_json::Value,
+    from: Option<i64>,
+) -> Result<i64, ApiError> {
     let sealed = serde_json::to_vec(meta).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Bad details."))?;
     if sealed.len() > MAX_META {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "The clip's details are too long."));

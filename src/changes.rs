@@ -102,7 +102,13 @@ pub fn listen(db: PgPool, changes: Arc<Changes>) -> tokio::task::JoinHandle<()> 
 /// Account `account`'s change count once it isn't `since` any more, or as
 /// it is after `wait` with nothing. Woken with nothing changed (word that
 /// may have been missed, so everything looks again), it waits on.
-pub async fn wait_for(db: &PgPool, changes: &Changes, account: i64, since: Option<i64>, wait: Duration) -> sqlx::Result<i64> {
+pub async fn wait_for(
+    db: &PgPool,
+    changes: &Changes,
+    account: i64,
+    since: Option<i64>,
+    wait: Duration,
+) -> sqlx::Result<i64> {
     let Some(since) = since else { return db::accounts::cloud_version(db, account).await };
     let until = tokio::time::Instant::now() + wait;
     loop {
@@ -137,7 +143,11 @@ pub struct Version {
     pub version: i64,
 }
 
-pub async fn changes(State(app): State<Arc<App>>, signed: Signed, Query(q): Query<Since>) -> Result<Json<Version>, ApiError> {
+pub async fn changes(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Query(q): Query<Since>,
+) -> Result<Json<Version>, ApiError> {
     let version = wait_for(&app.db, &app.changes, signed.account.id, q.since, WAIT).await?;
     Ok(Json(Version { version }))
 }
