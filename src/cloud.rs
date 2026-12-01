@@ -14,8 +14,14 @@
 //!   download its files (the app decrypts them).
 //! - `GET /v1/cloud/clips/{id}/thumb`: its picture, decrypted.
 //! - `PATCH /v1/cloud/clips/{id}`: new details (renamed, moved).
-//! - `DELETE /v1/cloud/clips/{id}`: into Recently deleted (`?now=1`: gone
-//!   for good). `POST /v1/cloud/clips/{id}/restore` takes it back out.
+//! - `DELETE /v1/cloud/clips/{id}`: into Recently deleted, deleted
+//!   everywhere (the computers that have it put theirs in the Bin), or
+//!   `?from=cloud` only from the cloud, to free its room (they keep theirs:
+//!   only for a clip one of them has); `?now=1`: gone for good.
+//!   `POST /v1/cloud/clips/{id}/restore` takes it back out.
+//! - `PUT /v1/cloud/held`: the clips this computer has, as they are in the
+//!   cloud (`{"clips": [ids]}`, all of them each time): the list says which
+//!   of the account's other computers have each clip.
 //! - `POST /v1/cloud/clips/{id}/link`: a share link for it, at once: it plays
 //!   the web copy that's already uploaded, decrypted as it goes out.
 //!
@@ -170,6 +176,12 @@ pub struct Listed {
     has_wave: bool,
     /// In Recently deleted since then.
     deleted_at: Option<String>,
+    /// Deleted everywhere, not only from the cloud (computers that have it
+    /// keep theirs then).
+    deleted_everywhere: bool,
+    /// The account's computers that have it, as it is here (by their names),
+    /// that said so lately: not the one asking.
+    held_on: Vec<String>,
     /// Its share link, if it has one.
     link: Option<String>,
     /// Its details, as the app sent them (its owner's to see): where it goes
@@ -178,22 +190,50 @@ pub struct Listed {
 }
 
 pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Vec<Listed>>, ApiError> {
-    list_of(&app, &signed.account).await.map(Json)
+    list_of(&app, &signed.account, Some(signed.session.id)).await.map(Json)
 }
 
-/// The account's clips, the newest first, Recently deleted too.
-pub async fn list_of(app: &App, account: &Account) -> Result<Vec<Listed>, ApiError> {
+/// The account's clips, the newest first, Recently deleted too; which of its
+/// computers have each, but `asking` (the computer asking, if one is).
+pub async fn list_of(app: &App, account: &Account, asking: Option<i64>) -> Result<Vec<Listed>, ApiError> {
     master(app)?;
     let clips = db::of_account(&app.db, account.id).await?;
     let mut replaced: HashMap<String, Vec<String>> = HashMap::new();
     for (old, new) in db::replaced_of_account(&app.db, account.id).await? {
         replaced.entry(new).or_default().push(old);
     }
+    let mut held: HashMap<String, Vec<String>> = HashMap::new();
+    for (clip, device) in db::holders(&app.db, account.id, asking, HELD_DAYS).await? {
+        held.entry(clip).or_default().push(device);
+    }
     let mut out = Vec::with_capacity(clips.len());
     for c in &clips {
-        out.push(listed(app, c, replaced.remove(&c.id).unwrap_or_default()).await?);
+        out.push(listed(app, c, replaced.remove(&c.id).unwrap_or_default(), held.remove(&c.id).unwrap_or_default()).await?);
     }
     Ok(out)
+}
+
+/// A computer that hasn't said which clips it has for this long doesn't
+/// count as having them.
+const HELD_DAYS: i32 = 30;
+/// The most clips a computer says it has at once.
+const MAX_HELD: usize = 100_000;
+
+#[derive(Deserialize)]
+pub struct Held {
+    clips: Vec<String>,
+}
+
+/// The clips this computer has, as they are in the cloud.
+pub async fn put_held(State(app): State<Arc<App>>, signed: Signed, Json(h): Json<Held>) -> Result<StatusCode, ApiError> {
+    if signed.session.kind != "app" {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Only HasteClip on a computer has clips."));
+    }
+    if h.clips.len() > MAX_HELD {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "That's more clips than an account has."));
+    }
+    db::set_held(&app.db, signed.account.id, signed.session.id, &h.clips).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -468,12 +508,13 @@ pub async fn complete(
     }
     let clip = own(&app, &signed.account, &id).await?;
     let replaced = clip.replaces.iter().cloned().collect();
-    Ok(Json(listed(&app, &clip, replaced).await?))
+    // Just up: no other computer has said it has this version yet.
+    Ok(Json(listed(&app, &clip, replaced, Vec::new()).await?))
 }
 
 /// A clip as the lists say it. One whose key doesn't unwrap (it shouldn't
 /// happen) is listed without its name, not left out.
-async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>) -> Result<Listed, ApiError> {
+async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>, held_on: Vec<String>) -> Result<Listed, ApiError> {
     let meta = key_of(app, c).map(|k| open_meta(&k, c)).unwrap_or_default();
     let n = names(&meta);
     let link = db::link_of(&app.db, &c.id).await?.map(|id| app.link(&id));
@@ -494,6 +535,8 @@ async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>) -> Result<Liste
         has_thumb: c.thumb_key.is_some(),
         has_wave: c.has_wave,
         deleted_at: rfc3339(c.deleted_at),
+        deleted_everywhere: c.deleted_everywhere,
+        held_on,
         link,
         meta,
     })
@@ -679,6 +722,34 @@ pub fn meta_of(app: &App, clip: &CloudClip) -> Result<serde_json::Value, ApiErro
 #[derive(Deserialize)]
 pub struct DeleteQuery {
     now: Option<String>,
+    /// `cloud`: only from the cloud (the computers that have it keep it).
+    from: Option<String>,
+}
+
+impl DeleteQuery {
+    /// How it's deleted.
+    pub fn deleting(&self) -> Deleting {
+        if self.now.is_some() {
+            Deleting::Now
+        } else if self.from.as_deref() == Some("cloud") {
+            Deleting::FromCloud
+        } else {
+            Deleting::Everywhere
+        }
+    }
+}
+
+/// How a clip is deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deleting {
+    /// Into Recently deleted; the computers that have it put theirs in the
+    /// Bin.
+    Everywhere,
+    /// Into Recently deleted; the computers that have it keep theirs (to
+    /// free its room, not to lose it).
+    FromCloud,
+    /// Gone for good.
+    Now,
 }
 
 pub async fn delete(
@@ -687,19 +758,26 @@ pub async fn delete(
     Path(id): Path<String>,
     Query(q): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    remove(&app, &signed.account, &id, q.now.is_some()).await?;
+    remove(&app, &signed.account, &id, q.deleting()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Into Recently deleted, or (`now`, or one that never finished uploading)
-/// gone for good.
-pub async fn remove(app: &App, account: &Account, id: &str, now: bool) -> Result<(), ApiError> {
+/// Into Recently deleted, or (`Now`, or one that never finished uploading)
+/// gone for good. Only from the cloud only for a clip one of the account's
+/// computers has (else it would be gone, not kept there).
+pub async fn remove(app: &App, account: &Account, id: &str, how: Deleting) -> Result<(), ApiError> {
     let clip = own(app, account, id).await?;
-    if now || !clip.is_ready() {
+    if how == Deleting::Now || !clip.is_ready() {
         purge(app, &clip).await.map_err(|e| ApiError::internal("delete", e))?;
-    } else {
-        db::set_deleted(&app.db, &clip.id, true).await?;
+        return Ok(());
     }
+    if how == Deleting::FromCloud && !db::is_held(&app.db, account.id, &clip.id, HELD_DAYS).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "None of your computers has this clip now, so it wouldn't be kept anywhere. Delete it instead.",
+        ));
+    }
+    db::set_deleted(&app.db, &clip.id, true, how == Deleting::Everywhere).await?;
     Ok(())
 }
 
@@ -720,7 +798,7 @@ pub async fn bring_back(app: &App, account: &Account, id: &str) -> Result<(), Ap
         if r.used + clip.counted() > r.quota && r.writable {
             return Err(ApiError::new(StatusCode::CONFLICT, "There isn't room for it in your cloud storage."));
         }
-        db::set_deleted(&app.db, &clip.id, false).await?;
+        db::set_deleted(&app.db, &clip.id, false, true).await?;
     }
     Ok(())
 }
