@@ -15,6 +15,7 @@ mod auth;
 mod billing;
 mod cleanup;
 mod cloud;
+mod collections;
 mod config;
 mod crypt;
 mod db;
@@ -158,6 +159,11 @@ async fn run() -> Result<(), String> {
         .route("/api/cloud/clips/{id}/thumb", get(web::cloud_thumb))
         .route("/api/cloud/clips/{id}/wave", get(web::cloud_wave))
         .route("/api/games/{folder}/icon", get(web::game_icon))
+        .route("/api/cloud/collections", get(web::cloud_collections))
+        .route(
+            "/api/cloud/collections/{id}",
+            axum::routing::put(web::cloud_collection_put).delete(web::cloud_collection_delete),
+        )
         .route("/api/cloud/clips/{id}/video", get(web::cloud_video))
         .route("/api/cloud/clips/{id}/download", get(web::cloud_download))
         .route(
@@ -199,6 +205,8 @@ async fn run() -> Result<(), String> {
                 .route("/v1/cloud/clips/{id}/download", get(cloud::download))
                 .route("/v1/cloud/clips/{id}/thumb", get(cloud::thumb))
                 .route("/v1/cloud/clips/{id}/wave", axum::routing::put(cloud::put_wave))
+                .route("/v1/cloud/collections", get(collections::list))
+                .route("/v1/cloud/collections/{id}", axum::routing::put(collections::set).delete(collections::delete))
                 .route("/v1/cloud/clips/{id}/restore", post(cloud::restore))
                 .route("/v1/cloud/clips/{id}/link", post(cloud::link))
                 .route("/v1/cloud/clips/{id}/play", post(cloud::play_links))

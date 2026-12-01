@@ -6,6 +6,7 @@ use time::OffsetDateTime;
 
 pub mod accounts;
 pub mod cloud;
+pub mod collections;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Clip {
