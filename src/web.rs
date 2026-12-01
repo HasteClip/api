@@ -1,4 +1,4 @@
-//! The web app, `app.hasteclip.com`: signing in (for the desktop app too,
+//! The web app, `clips.hasteclip.com`: signing in (for the desktop app too,
 //! see `auth.rs`), the account, and plans. It's a single-page app (`web/`,
 //! built into this binary) that talks to the JSON under `/api/` here, with
 //! a few steps that have to be the server's own, because they send the
@@ -1104,6 +1104,11 @@ pub struct ClipChange {
     collections: Option<Vec<String>>,
     /// Your markers, in seconds.
     markers: Option<Vec<f64>>,
+    /// The version of the details this was made from (`meta_version` in the
+    /// list): changed elsewhere since, it's refused (409), and the page
+    /// makes its change again on the latest.
+    #[serde(default)]
+    version: Option<i64>,
 }
 
 /// A clip's details changed on the web: its name, folder, collections or
@@ -1124,10 +1129,14 @@ pub async fn cloud_change(
     };
     let changed = async {
         let clip = crate::cloud::own(&app, &account, &id).await?;
+        if c.version.is_some_and(|v| v != clip.meta_version) {
+            return Err(crate::api::ApiError::new(StatusCode::CONFLICT, crate::cloud::DETAILS_MOVED_ON));
+        }
         let mut meta = crate::cloud::meta_of(&app, &clip)?;
         let limit = marker_limit(&meta, f64::from(clip.duration_ms) / 1000.0);
         apply_change(&mut meta, c, limit).map_err(|e| crate::api::ApiError::new(StatusCode::BAD_REQUEST, e))?;
-        crate::cloud::rename_meta(&app, &clip, &meta).await
+        // Saved only if nothing was saved since it was read.
+        crate::cloud::rename_meta(&app, &clip, &meta, Some(clip.meta_version)).await.map(drop)
     };
     match changed.await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

@@ -188,6 +188,9 @@ pub struct Listed {
     /// Its details, as the app sent them (its owner's to see): where it goes
     /// in the library, its collections and markers.
     meta: serde_json::Value,
+    /// Their version: a change made from it is saved only if it's still the
+    /// latest (see `rename_meta`).
+    meta_version: i64,
 }
 
 pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Vec<Listed>>, ApiError> {
@@ -546,6 +549,7 @@ async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>, held_on: Vec<St
         link,
         link_views,
         meta,
+        meta_version: c.meta_version,
     })
 }
 
@@ -666,6 +670,10 @@ pub async fn decrypted_thumb(app: &App, clip: &CloudClip) -> Result<Option<Vec<u
 #[derive(Deserialize)]
 pub struct Rename {
     meta: serde_json::Value,
+    /// The version of the details these were made from (`meta_version` in
+    /// the list): saved since, they're refused (409), to be merged first.
+    #[serde(default)]
+    version: Option<i64>,
 }
 
 pub async fn rename(
@@ -675,23 +683,49 @@ pub async fn rename(
     Json(r): Json<Rename>,
 ) -> Result<StatusCode, ApiError> {
     let clip = own(&app, &signed.account, &id).await?;
-    rename_meta(&app, &clip, &r.meta).await?;
+    rename_meta(&app, &clip, &r.meta, r.version).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// New details for a clip; its link's page says the new name too.
-pub async fn rename_meta(app: &App, clip: &CloudClip, meta: &serde_json::Value) -> Result<(), ApiError> {
+/// Details saved since the ones a change was made from.
+pub const DETAILS_MOVED_ON: &str = "Its details changed elsewhere meanwhile.";
+
+/// New details for a clip, if they were made from version `from` of its
+/// details (any, without one): saved since, refused with 409, to be merged
+/// with those first. Its link's page says the new name too.
+pub async fn rename_meta(app: &App, clip: &CloudClip, meta: &serde_json::Value, from: Option<i64>) -> Result<i64, ApiError> {
     let sealed = serde_json::to_vec(meta).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Bad details."))?;
     if sealed.len() > MAX_META {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "The clip's details are too long."));
     }
-    db::set_meta(&app.db, &clip.id, &crypt::seal(&key_of(app, clip)?, &sealed)).await?;
+    let Some(version) = db::set_meta(&app.db, &clip.id, &crypt::seal(&key_of(app, clip)?, &sealed), from).await? else {
+        return Err(ApiError::new(StatusCode::CONFLICT, DETAILS_MOVED_ON));
+    };
     if let Some(link) = db::link_of(&app.db, &clip.id).await? {
         let n = names(meta);
         crate::db::set_names(&app.db, &link, if n.title.is_empty() { "Clip" } else { &n.title }, n.game.as_deref())
             .await?;
     }
-    Ok(())
+    Ok(version)
+}
+
+/// Change clip `id`'s details as they are now (`change` is given them):
+/// saved from the version read, read again and changed again if they were
+/// saved meanwhile, so neither change is lost.
+pub async fn change_meta(app: &App, account: &Account, id: &str, change: impl Fn(&mut serde_json::Value)) -> Result<(), ApiError> {
+    for _ in 0..5 {
+        let clip = own(app, account, id).await?;
+        let mut meta = meta_of(app, &clip)?;
+        if !meta.is_object() {
+            meta = serde_json::json!({});
+        }
+        change(&mut meta);
+        match rename_meta(app, &clip, &meta, Some(clip.meta_version)).await {
+            Err(e) if e.status() == StatusCode::CONFLICT => continue,
+            r => return r.map(drop),
+        }
+    }
+    Err(ApiError::new(StatusCode::CONFLICT, DETAILS_MOVED_ON))
 }
 
 /// A clip's file name for a new title, as the app names clips: its time

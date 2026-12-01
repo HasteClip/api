@@ -11,6 +11,10 @@ pub struct Config {
     /// Where share pages live, like `https://clips.hasteclip.com` (no
     /// trailing slash).
     pub share_url: String,
+    /// The web app on the share pages' host (one site, clips.hasteclip.com):
+    /// there the share pages and the API keep their addresses, and the rest
+    /// is the web app (see `by_host` in `main.rs`).
+    pub one_site: bool,
     pub s3: S3,
     pub limits: Limits,
     /// Delete a clip once nobody has opened or played it for this many days.
@@ -18,7 +22,7 @@ pub struct Config {
     pub retention_days: Option<i32>,
     /// A Discord webhook that hears about new reports.
     pub report_webhook: Option<String>,
-    /// The web app, like `https://app.hasteclip.com`: signing in, the
+    /// The web app, like `https://clips.hasteclip.com`: signing in, the
     /// account, plans (and later people's clips). Its own host, so its
     /// cookies are never sent to the share pages (people's uploads).
     pub app_url: String,
@@ -83,11 +87,14 @@ impl Config {
         let region = optional("S3_REGION").unwrap_or_else(|| "fsn1".into());
         let endpoint = optional("S3_ENDPOINT").unwrap_or_else(|| format!("https://{region}.your-objectstorage.com"));
         let retention_days = number("RETENTION_DAYS", 90)?;
-        let app_url = url("APP_URL", "https://app.hasteclip.com")?;
+        let app_url = url("APP_URL", "https://clips.hasteclip.com")?;
+        let share_url = url("SHARE_URL", "https://clips.hasteclip.com")?;
+        let one_site = host_of(&share_url)? == host_of(&app_url)?;
         Ok(Self {
             port: number("PORT", 8080)?,
             database_url: required("DATABASE_URL")?,
-            share_url: url("SHARE_URL", "https://clips.hasteclip.com")?,
+            share_url,
+            one_site,
             s3: S3 {
                 endpoint: endpoint.parse().map_err(|e| format!("S3_ENDPOINT: {e}"))?,
                 region,
