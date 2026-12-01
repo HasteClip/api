@@ -157,11 +157,11 @@ async fn sign_in_browser(
     account: &Account,
     after: After,
     headers: &HeaderMap,
-) -> Result<(String, String), Response> {
-    let token = auth::web_session(app, account.id, user_agent(headers)).await.map_err(broken)?;
+) -> Result<(String, String), Box<Response>> {
+    let token = auth::web_session(app, account.id, user_agent(headers)).await.map_err(|e| Box::new(broken(e)))?;
     let to = match after.request {
-        Some(r) => match db::request(&app.db, &r).await.map_err(broken)? {
-            Some(request) => auth::grant(app, account.id, &request).await.map_err(broken)?,
+        Some(r) => match db::request(&app.db, &r).await.map_err(|e| Box::new(broken(e)))? {
+            Some(request) => auth::grant(app, account.id, &request).await.map_err(|e| Box::new(broken(e)))?,
             None => "/problem?why=request-expired".to_owned(),
         },
         None => safe_next(after.next.as_deref()).unwrap_or_else(|| "/".into()),
@@ -615,7 +615,7 @@ pub async fn check_code(State(app): State<Arc<App>>, headers: HeaderMap, Json(f)
                     set_cookie(&app, &mut res, SESSION, &token, i64::from(db::WEB_SESSION_DAYS));
                     res
                 }
-                Err(res) => res,
+                Err(res) => *res,
             }
         }
         Ok(Checked::Wrong { left }) => wrong(&match left {
@@ -793,11 +793,11 @@ pub async fn delete_account(app: &App, account: &Account) -> Result<(), String> 
 // Cloud clips.
 
 /// The signed-in browser's account, or the answer that it isn't.
-async fn account_of(app: &App, headers: &HeaderMap) -> Result<Account, Response> {
+async fn account_of(app: &App, headers: &HeaderMap) -> Result<Account, Box<Response>> {
     match signed_in(app, headers).await {
         Ok(Some((_, a))) => Ok(a),
-        Ok(None) => Err(signed_out()),
-        Err(e) => Err(broken(e)),
+        Ok(None) => Err(Box::new(signed_out())),
+        Err(e) => Err(Box::new(broken(e))),
     }
 }
 
@@ -811,7 +811,7 @@ fn own_file(mut res: Response) -> Response {
 pub async fn cloud_storage(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::storage_of(&app, &account).await {
         Ok(s) => json(&s),
@@ -822,7 +822,7 @@ pub async fn cloud_storage(State(app): State<Arc<App>>, headers: HeaderMap) -> R
 pub async fn cloud_clips(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::list_of(&app, &account, None).await {
         Ok(l) => json(&l),
@@ -833,7 +833,7 @@ pub async fn cloud_clips(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
 pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::picture(&app, &account, &id).await {
         Ok(r) => own_file(r),
@@ -846,7 +846,7 @@ pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(i
 pub async fn cloud_collections(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::collections::list_of(&app, &account).await {
         Ok(l) => json(&l),
@@ -866,7 +866,7 @@ pub async fn cloud_collection_put(
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::collections::put(&app, &account, &id, &n.name).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -885,7 +885,7 @@ pub async fn cloud_collection_delete(
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::collections::remove(&app, &account, &id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -897,7 +897,7 @@ pub async fn cloud_collection_delete(
 pub async fn cloud_wave(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::wave(&app, &account, &id).await {
         Ok(r) => own_file(r),
@@ -919,7 +919,7 @@ pub async fn cloud_video(
 ) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::stream(&app, &account, &id, q.original.is_some(), &headers).await {
         Ok(r) => own_file(r),
@@ -931,7 +931,7 @@ pub async fn cloud_video(
 pub async fn cloud_download(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::download_file(&app, &account, &id, &headers).await {
         Ok(r) => own_file(r),
@@ -946,7 +946,7 @@ pub async fn cloud_link(State(app): State<Arc<App>>, headers: HeaderMap, Path(id
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     // Shared as one of the account's computers, or (signed in only on the
     // web so far) as an uploader of its own.
@@ -973,7 +973,7 @@ pub async fn cloud_changes(
 ) -> Response {
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::changes::wait_for(&app.db, &app.changes, account.id, q.since(), crate::changes::WAIT).await {
         Ok(version) => {
@@ -996,7 +996,7 @@ pub async fn cloud_delete(
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::remove(&app, &account, &id, q.deleting()).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -1010,7 +1010,7 @@ pub async fn cloud_restore(State(app): State<Arc<App>>, headers: HeaderMap, Path
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match crate::cloud::bring_back(&app, &account, &id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -1035,7 +1035,7 @@ pub async fn cloud_rename(
     }
     let account = match account_of(&app, &headers).await {
         Ok(a) => a,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let title: String = n.title.chars().filter(|c| !c.is_control()).take(200).collect();
     let title = title.trim();
