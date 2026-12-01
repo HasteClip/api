@@ -1036,13 +1036,14 @@ pub async fn cloud_rename(
     if title.is_empty() {
         return error(StatusCode::BAD_REQUEST, "Give it a name.");
     }
-    let renamed = crate::cloud::change_meta(&app, &account, &id, |meta| {
+    let renamed = crate::cloud::change_meta(&app, &account, &id, None, |_, meta| {
         meta["title"] = json!(title);
         // The file's named after it too, as the app names it: each computer
         // renames its copy to match.
         if let Some(file) = meta["file"].as_str().map(str::to_owned) {
             meta["file"] = json!(crate::cloud::file_for_title(&file, title));
         }
+        Ok(())
     });
     match renamed.await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
