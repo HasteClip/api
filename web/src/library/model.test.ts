@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { CloudClip } from '../api'
 import {
   byDay,
+  collectionsIndex,
+  collectionsOf,
   fileForTitle,
-  collectionNames,
   filterOf,
   filterPath,
   gameFolders,
@@ -68,31 +69,36 @@ describe('titles', () => {
 })
 
 describe('the panel', () => {
-  it('lists game folders A to Z, then Desktop, and collections by name', () => {
-    const clips = [
-      clip({ folder: 'osu!' }),
-      clip({ folder: 'Desktop' }),
-      clip({ folder: 'apex Legends', collections: ['Best', 'funny'] }),
-      clip({ folder: null, collections: ['best', 'Aces'] }),
-    ]
+  it('lists game folders A to Z, then Desktop', () => {
+    const clips = [clip({ folder: 'osu!' }), clip({ folder: 'Desktop' }), clip({ folder: 'apex Legends' }), clip({ folder: null })]
     expect(gameFolders(clips)).toEqual(['apex Legends', 'osu!', 'Desktop'])
-    expect(collectionNames(clips)).toEqual(['Aces', 'Best', 'funny'])
+  })
+
+  it('reads a clip’s collections by id, or by name from an older app', () => {
+    const cols = collectionsIndex([
+      { id: 'b1', name: 'Best' },
+      { id: 'a1', name: 'Aces' },
+    ])
+    expect(cols.list.map((c) => c.name)).toEqual(['Aces', 'Best'])
+    // An id, a name (any case), and one that's gone.
+    expect(collectionsOf(clip({ collections: ['a1', 'best', 'gone0000000000000000000000000000'] }), cols)).toEqual(['a1', 'b1'])
   })
 })
 
 describe('filters', () => {
-  const live = clip({ collections: ['Best'], link: 'https://x/1' })
+  const cols = collectionsIndex([{ id: 'b1', name: 'Best' }])
+  const live = clip({ collections: ['b1'], link: 'https://x/1' })
   const gone = clip({ id: 'c2', deleted_at: '2026-11-30T15:00:00Z' })
   const loose = clip({ id: 'c3', folder: null })
 
   it('show what the app’s would', () => {
-    const shows = (f: Filter) => [live, gone, loose].filter((c) => inFilter(c, f)).map((c) => c.id)
+    const shows = (f: Filter) => [live, gone, loose].filter((c) => inFilter(c, f, cols)).map((c) => c.id)
     expect(shows({ kind: 'all' })).toEqual(['c1', 'c3'])
     expect(shows({ kind: 'deleted' })).toEqual(['c2'])
     expect(shows({ kind: 'shared' })).toEqual(['c1'])
     expect(shows({ kind: 'other' })).toEqual(['c3'])
     expect(shows({ kind: 'folder', name: 'CS2' })).toEqual(['c1'])
-    expect(shows({ kind: 'collection', name: 'best' })).toEqual(['c1'])
+    expect(shows({ kind: 'collection', id: 'b1' })).toEqual(['c1'])
   })
 
   it('have addresses that come back as themselves', () => {
@@ -102,13 +108,9 @@ describe('filters', () => {
       { kind: 'deleted' },
       { kind: 'other' },
       { kind: 'folder', name: 'Counter-Strike 2' },
-      { kind: 'collection', name: 'Best of / the week?' },
+      { kind: 'collection', id: '0123456789abcdef0123456789abcdef' },
     ]
-    for (const f of all) {
-      const back = filterOf(filterPath(f))
-      if (f.kind === 'collection' && f.name.includes('/')) expect(back).toBeNull()
-      else expect(back).toEqual(f)
-    }
+    for (const f of all) expect(filterOf(filterPath(f))).toEqual(f)
     expect(filterOf('/clips/abc')).toBeNull()
   })
 

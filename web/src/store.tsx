@@ -3,8 +3,8 @@
 // changed in place at once, put back if the server says no.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ApiError, cloud, getAccount, getConfig, said, type Account, type ClipChange, type CloudClip, type Config, type Meta, type Storage } from './api'
-import { fileForTitle } from './library/model'
+import { ApiError, cloud, getAccount, getConfig, newId, said, type Account, type ClipChange, type CloudClip, type Config, type Meta, type Storage } from './api'
+import { collectionsIndex, fileForTitle, NO_COLLECTIONS, type Collection, type Collections } from './library/model'
 import { navigate, query } from './router'
 
 type Store = {
@@ -13,6 +13,8 @@ type Store = {
   /** `null`: cloud storage isn't on this server (yet). */
   storage: Storage | null | undefined
   clips: CloudClip[] | undefined
+  /** The account's collections (in the cloud, the same on every computer). */
+  collections: Collections
   /** Why the clips couldn't be had, if they couldn't. */
   error: string
   reload: () => Promise<void>
@@ -25,6 +27,11 @@ type Store = {
   deleteNow: (ids: string[]) => Promise<void>
   share: (id: string) => Promise<string>
   unshare: (id: string) => Promise<void>
+  /** A new collection (its id), and rename or delete one. Its clips stay
+   *  when it's deleted. */
+  createCollection: (name: string) => Promise<string>
+  renameCollection: (id: string, name: string) => Promise<void>
+  deleteCollection: (id: string) => Promise<void>
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -59,12 +66,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<Config | undefined>()
   const [storage, setStorage] = useState<Storage | null | undefined>()
   const [clips, setClips] = useState<CloudClip[] | undefined>()
+  const [collections, setCollections] = useState<Collection[]>([])
   const [error, setError] = useState('')
   const looked = useRef(0)
 
   const loadClips = useCallback(async () => {
     looked.current = Date.now()
-    const [list, room] = await Promise.allSettled([cloud.list(), cloud.storage()])
+    const [list, room, cols] = await Promise.allSettled([cloud.list(), cloud.storage(), cloud.collections()])
+    if (cols.status === 'fulfilled') setCollections(cols.value.filter((c) => !c.deleted).map(({ id, name }) => ({ id, name })))
     if (list.status === 'fulfilled') {
       setClips(list.value)
       setError('')
@@ -140,12 +149,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [loadClips],
   )
 
+  const cols = useMemo(() => (collections.length ? collectionsIndex(collections) : NO_COLLECTIONS), [collections])
+
+  /** Change the collections here at once; if the server says no, put them
+   *  back. */
+  const changeCollections = useCallback(async (edit: (l: Collection[]) => Collection[], send: () => Promise<unknown>) => {
+    let before: Collection[] = []
+    setCollections((l) => {
+      before = l
+      return edit(l)
+    })
+    try {
+      await send()
+    } catch (e) {
+      setCollections(before)
+      throw e
+    }
+  }, [])
+
   const value = useMemo<Store>(
     () => ({
       account,
       config,
       storage,
       clips,
+      collections: cols,
       error,
       reload: loadClips,
       reloadAccount,
@@ -166,8 +194,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return l.url
       },
       unshare: (id) => optimistic([id], (x) => ({ ...x, link: null, link_views: null }), (i) => cloud.unshare(i)),
+      createCollection: async (name) => {
+        const id = newId()
+        await changeCollections((l) => [...l, { id, name: name.trim() }], () => cloud.putCollection(id, name))
+        return id
+      },
+      renameCollection: (id, name) => changeCollections((l) => l.map((c) => (c.id === id ? { ...c, name: name.trim() } : c)), () => cloud.putCollection(id, name)),
+      deleteCollection: (id) => changeCollections((l) => l.filter((c) => c.id !== id), () => cloud.deleteCollection(id)),
     }),
-    [account, config, storage, clips, error, loadClips, reloadAccount, optimistic],
+    [account, config, storage, clips, cols, error, loadClips, reloadAccount, optimistic, changeCollections],
   )
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

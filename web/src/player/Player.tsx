@@ -135,10 +135,10 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     const all = store.clips ?? []
     const f: Filter = deleted ? { kind: 'deleted' } : from
     return sorted(
-      all.filter((c) => inFilter(c, f) && c.state === 'ready'),
+      all.filter((c) => inFilter(c, f, store.collections) && c.state === 'ready'),
       'newest',
     )
-  }, [store.clips, from, deleted])
+  }, [store.clips, store.collections, from, deleted])
   const at = list.findIndex((c) => c.id === clip.id)
   const prev = at > 0 ? list[at - 1] : undefined
   const next = at >= 0 ? list[at + 1] : undefined

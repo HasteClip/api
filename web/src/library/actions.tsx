@@ -26,31 +26,13 @@ import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import type { MenuEntry } from '../ui/Menu'
 import { useToast } from '../ui/Toast'
-import { collectionNames, collectionsOf, filterPath, folderOf, gameFolders, isEdited, isLive, titleOf, type Filter } from './model'
-
-/** Collections made here and not filled yet (the cloud knows a collection
- *  by its clips, so an empty one lives in this browser until it has one). */
-const PENDING = 'hasteclip:new-collections'
-
-export function pendingCollections(): string[] {
-  try {
-    return JSON.parse(localStorage.getItem(PENDING) ?? '[]') as string[]
-  } catch {
-    return []
-  }
-}
-
-export function setPendingCollections(names: string[]) {
-  try {
-    localStorage.setItem(PENDING, JSON.stringify(names))
-  } catch {
-    // Private windows: it shows until the page is closed.
-  }
-}
+import { collectionsOf, filterPath, folderOf, gameFolders, isEdited, isLive, titleOf, type Collection, type Filter } from './model'
 
 type Dialogs =
   | { kind: 'rename'; clip: CloudClip }
   | { kind: 'collection'; ids: string[] }
+  | { kind: 'rename-collection'; collection: Collection }
+  | { kind: 'delete-collection'; collection: Collection }
   | { kind: 'share'; clip: CloudClip }
   | { kind: 'forget'; ids: string[] }
   | null
@@ -69,22 +51,12 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
   const store = useStore()
   const toast = useToast()
   const [dialog, setDialog] = useState<Dialogs>(null)
-  const [pending, setPending] = useState(pendingCollections)
   const live = useMemo(() => (store.clips ?? []).filter(isLive), [store.clips])
   const folders = useMemo(() => gameFolders(live), [live])
-  const collections = useMemo(() => {
-    const names = collectionNames(live)
-    const extra = pending.filter((p) => !names.some((n) => n.toLowerCase() === p.toLowerCase()))
-    return [...names, ...extra].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-  }, [live, pending])
+  const cols = store.collections
+  const collections = cols.list
 
   const failed = (e: unknown) => toast({ icon: <WarningCircle size={18} weight="fill" />, text: said(e), error: true })
-
-  const forgetPending = (name: string) => {
-    const next = pendingCollections().filter((p) => p.toLowerCase() !== name.toLowerCase())
-    setPendingCollections(next)
-    setPending(next)
-  }
 
   const moveTo = async (ids: string[], folder: string | null) => {
     try {
@@ -95,14 +67,16 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
     }
   }
 
-  const putIn = async (ids: string[], name: string, add: boolean) => {
+  /** Put clips in collection `id`, or take them out (by id: one an older
+   *  app said by name goes up by id now). */
+  const putIn = async (ids: string[], id: string, add: boolean) => {
     const clips = live.filter((c) => ids.includes(c.id))
+    const name = cols.byId.get(id)?.name ?? 'the collection'
     try {
       await store.change(ids, (c) => {
-        const now = collectionsOf(c).filter((n) => n.toLowerCase() !== name.toLowerCase())
-        return { collections: add ? [...now, name] : now }
+        const now = collectionsOf(c, cols).filter((x) => x !== id)
+        return { collections: add ? [...now, id] : now }
       })
-      if (add) forgetPending(name)
       toast({
         icon: add ? <FolderSimplePlus size={18} /> : <FolderSimple size={18} />,
         text: add
@@ -160,11 +134,11 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
    *  then a new one. */
   const collectionMenu = (ids: string[]): MenuEntry[] => {
     const clips = live.filter((c) => ids.includes(c.id))
-    const inAll = (name: string) => clips.length > 0 && clips.every((c) => collectionsOf(c).some((x) => x.toLowerCase() === name.toLowerCase()))
+    const inAll = (id: string) => clips.length > 0 && clips.every((c) => collectionsOf(c, cols).includes(id))
     return [
-      ...collections.map((name) => {
-        const all = inAll(name)
-        return { label: name, checked: all, onSelect: () => void putIn(ids, name, !all) }
+      ...collections.map((col) => {
+        const all = inAll(col.id)
+        return { label: col.name, checked: all, onSelect: () => void putIn(ids, col.id, !all) }
       }),
       collections.length > 0 && 'sep',
       { label: 'New collection…', icon: <FolderSimplePlus size={16} />, onSelect: () => setDialog({ kind: 'collection', ids }) },
@@ -228,11 +202,12 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
             ],
       },
       { label: addLabel, icon: <FolderSimplePlus size={16} />, items: collectionMenu(ids) },
-      f?.kind === 'collection' && {
-        label: n === 1 ? `Remove from ${f.name}` : `Remove ${count(n, 'clip')} from ${f.name}`,
-        icon: <FolderSimple size={16} />,
-        onSelect: () => void putIn(ids, f.name, false),
-      },
+      f?.kind === 'collection' &&
+        cols.byId.has(f.id) && {
+          label: n === 1 ? `Remove from ${cols.byId.get(f.id)?.name}` : `Remove ${count(n, 'clip')} from ${cols.byId.get(f.id)?.name}`,
+          icon: <FolderSimple size={16} />,
+          onSelect: () => void putIn(ids, f.id, false),
+        },
       folders.length > 0 && { label: n === 1 ? 'Move to' : `Move ${count(n, 'clip')} to`, icon: <FolderSimple size={16} />, items: moveMenu(ids) },
       'sep',
       {
@@ -253,6 +228,14 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
     ]
   }
 
+  /** A collection's own menu (its row's right-click, the heading's), as
+   *  the app's. */
+  const menuForCollection = (col: Collection): MenuEntry[] => [
+    { label: 'Rename collection…', icon: <PencilSimple size={16} />, onSelect: () => setDialog({ kind: 'rename-collection', collection: col }) },
+    'sep',
+    { label: 'Delete collection…', icon: <Trash size={16} />, danger: true, onSelect: () => setDialog({ kind: 'delete-collection', collection: col }) },
+  ]
+
   const unshare = async (clip: CloudClip) => {
     try {
       await store.unshare(clip.id)
@@ -266,19 +249,52 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
     <>
       {dialog?.kind === 'rename' && <RenameDialog clip={dialog.clip} onClose={() => setDialog(null)} onFailed={failed} />}
       {dialog?.kind === 'collection' && (
-        <NewCollectionDialog
-          ids={dialog.ids}
-          existing={collections}
+        <NameDialog
+          title="New collection"
+          initial=""
+          button={dialog.ids.length === 0 ? 'Create' : dialog.ids.length === 1 ? 'Create and add the clip' : `Create and add ${count(dialog.ids.length, 'clip')}`}
+          taken={(n) => collections.some((c) => c.name.toLowerCase() === n.toLowerCase())}
           onClose={() => setDialog(null)}
-          onMade={(name) => {
-            if (dialog.ids.length) void putIn(dialog.ids, name, true)
-            else {
-              const next = [...pendingCollections(), name]
-              setPendingCollections(next)
-              setPending(next)
-              navigate(`/collections/${encodeURIComponent(name)}`)
-            }
+          onName={(name) => {
+            const ids = dialog.ids
+            store.createCollection(name).then((id) => {
+              if (ids.length) void putIn(ids, id, true)
+              else navigate(`/collections/${encodeURIComponent(id)}`)
+            }, failed)
           }}
+        />
+      )}
+      {dialog?.kind === 'rename-collection' && (
+        <NameDialog
+          title="Rename collection"
+          initial={dialog.collection.name}
+          button="Rename"
+          taken={(n) => collections.some((c) => c.id !== dialog.collection.id && c.name.toLowerCase() === n.toLowerCase())}
+          onClose={() => setDialog(null)}
+          onName={(name) => {
+            if (name !== dialog.collection.name) store.renameCollection(dialog.collection.id, name).catch(failed)
+          }}
+        />
+      )}
+      {dialog?.kind === 'delete-collection' && (
+        <Dialog
+          title={`Delete “${dialog.collection.name}”?`}
+          text="The collection goes away. Its clips stay in your library."
+          onClose={() => setDialog(null)}
+          onSubmit={() => {
+            const col = dialog.collection
+            setDialog(null)
+            if (context?.filter?.kind === 'collection' && context.filter.id === col.id) navigate('/', { replace: true })
+            store.deleteCollection(col.id).catch(failed)
+          }}
+          buttons={
+            <>
+              <Button onClick={() => setDialog(null)}>Cancel</Button>
+              <Button kind="danger" type="submit">
+                Delete collection
+              </Button>
+            </>
+          }
         />
       )}
       {dialog?.kind === 'share' && (
@@ -324,7 +340,7 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
     moveTo,
     putIn,
     copyLink,
-    forgetPending,
+    menuForCollection,
     rename: (clip: CloudClip) => setDialog({ kind: 'rename', clip }),
     share: (clip: CloudClip) => setDialog({ kind: 'share', clip }),
     newCollection: (ids: string[]) => setDialog({ kind: 'collection', ids }),
@@ -375,38 +391,42 @@ function RenameDialog({ clip, onClose, onFailed }: { clip: CloudClip; onClose: (
   )
 }
 
-function NewCollectionDialog({
-  ids,
-  existing,
+/** A collection's name: a new one's, or a new name (the app's checks). */
+function NameDialog({
+  title,
+  initial,
+  button,
+  taken,
   onClose,
-  onMade,
+  onName,
 }: {
-  ids: string[]
-  existing: string[]
+  title: string
+  initial: string
+  button: string
+  taken: (name: string) => boolean
   onClose: () => void
-  onMade: (name: string) => void
+  onName: (name: string) => void
 }) {
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initial)
   const [error, setError] = useState('')
   const submit = () => {
-    const n = name.trim()
+    const n = name.split(/\s+/).filter(Boolean).join(' ')
     if (!n) return setError('Give the collection a name.')
     if ([...n].length > 80) return setError('That name is too long.')
-    if (existing.some((e) => e.toLowerCase() === n.toLowerCase())) return setError('You already have a collection with that name.')
+    if (taken(n)) return setError('You already have a collection with that name.')
     onClose()
-    onMade(n)
+    onName(n)
   }
-  const label = ids.length === 0 ? 'Create' : ids.length === 1 ? 'Create and add the clip' : `Create and add ${count(ids.length, 'clip')}`
   return (
     <Dialog
-      title="New collection"
+      title={title}
       onClose={onClose}
       onSubmit={submit}
       buttons={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button kind="primary" type="submit">
-            {label}
+            {button}
           </Button>
         </>
       }
@@ -420,6 +440,7 @@ function NewCollectionDialog({
           setName(e.target.value)
           setError('')
         }}
+        onFocus={(e) => e.currentTarget.select()}
         aria-label="Name"
       />
       {error && <p className="error">{error}</p>}

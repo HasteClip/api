@@ -10,7 +10,7 @@ import { bytes, storage as storageText } from '../format'
 import { Link } from '../router'
 import { DRAG_TYPE } from './Card'
 import { GameIcon } from './GameIcon'
-import { filterPath, folderOf, inFilter, isLive, type Filter } from './model'
+import { filterPath, folderOf, inFilter, isLive, type Collection, type Collections, type Filter } from './model'
 
 const same = (a: Filter, b: Filter) => filterPath(a) === filterPath(b)
 
@@ -22,9 +22,11 @@ type RowProps = {
   count?: number
   search: string
   onDrop?: (ids: string[]) => void
+  /** Its own menu (a right-click), if it has one. */
+  onMenu?: (at: { x: number; y: number }) => void
 }
 
-function Row({ to, current, icon, label, count, search, onDrop }: RowProps) {
+function Row({ to, current, icon, label, count, search, onDrop, onMenu }: RowProps) {
   const [over, setOver] = useState(false)
   const accepts = (e: DragEvent) => onDrop && e.dataTransfer.types.includes(DRAG_TYPE)
   return (
@@ -32,6 +34,11 @@ function Row({ to, current, icon, label, count, search, onDrop }: RowProps) {
       href={filterPath(to) + (search ? `?q=${encodeURIComponent(search)}` : '')}
       className={['panel-row', same(to, current) && 'on', over && 'drop'].filter(Boolean).join(' ')}
       aria-current={same(to, current) ? 'page' : undefined}
+      onContextMenu={(e) => {
+        if (!onMenu) return
+        e.preventDefault()
+        onMenu({ x: e.clientX, y: e.clientY })
+      }}
       onDragOver={(e) => {
         if (!accepts(e)) return
         e.preventDefault()
@@ -58,26 +65,26 @@ type Props = {
   clips: CloudClip[]
   current: Filter
   folders: string[]
-  collections: string[]
+  collections: Collections
   search: string
   onSearch: (q: string) => void
   storage: Storage | null | undefined
   onMove: (ids: string[], folder: string | null) => void
-  onCollect: (ids: string[], name: string) => void
+  onCollect: (ids: string[], id: string) => void
   onNewCollection: (ids: string[]) => void
+  onCollectionMenu: (c: Collection, at: { x: number; y: number }) => void
 }
 
 export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
-  { clips, current, folders, collections, search, onSearch, storage, onMove, onCollect, onNewCollection },
+  { clips, current, folders, collections, search, onSearch, storage, onMove, onCollect, onNewCollection, onCollectionMenu },
   searchRef,
 ) {
   const live = clips.filter(isLive)
-  const n = (f: Filter) => clips.filter((c) => inFilter(c, f)).length
+  const n = (f: Filter) => clips.filter((c) => inFilter(c, f, collections)).length
   const shared = n({ kind: 'shared' })
   const deleted = n({ kind: 'deleted' })
   const loose = live.filter((c) => folderOf(c) === null).length
-  const cover = (name: string) =>
-    live.find((c) => c.has_thumb && inFilter(c, { kind: 'collection', name }))
+  const cover = (id: string) => live.find((c) => c.has_thumb && inFilter(c, { kind: 'collection', id }, collections))
   // The glass: the newest clips' pictures, blurred, behind the card.
   const glow = live.filter((c) => c.has_thumb).slice(0, 3)
   const [newOver, setNewOver] = useState(false)
@@ -149,18 +156,19 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
             />
           )}
           <p className="panel-group">Collections</p>
-          {collections.map((name) => {
-            const c = cover(name)
+          {collections.list.map((col) => {
+            const c = cover(col.id)
             return (
               <Row
-                key={name}
-                to={{ kind: 'collection', name }}
+                key={col.id}
+                to={{ kind: 'collection', id: col.id }}
                 current={current}
                 icon={c ? <img className="cover" src={clipUrl(c.id, 'thumb')} alt="" /> : <FolderSimple size={18} />}
-                label={name}
-                count={n({ kind: 'collection', name })}
+                label={col.name}
+                count={n({ kind: 'collection', id: col.id })}
                 search={search}
-                onDrop={(ids) => onCollect(ids, name)}
+                onDrop={(ids) => onCollect(ids, col.id)}
+                onMenu={(at) => onCollectionMenu(col, at)}
               />
             )
           })}
@@ -186,7 +194,7 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
             <span className="panel-icon">{newOver ? <FolderSimplePlus size={18} /> : <Plus size={16} />}</span>
             <span className="panel-label">New collection</span>
           </button>
-          {collections.length === 0 && <p className="panel-hint">Keep your best clips together, like “Ace clutches”. Drag clips here.</p>}
+          {collections.list.length === 0 && <p className="panel-hint">Keep your best clips together, like “Ace clutches”. Drag clips here.</p>}
         </nav>
       </div>
       {storage && storage.quota > 0 && (

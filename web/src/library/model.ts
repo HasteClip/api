@@ -54,7 +54,29 @@ export function titleOf(c: CloudClip): string {
 /** Its game folder in the library, or `null` for none ("Other"). */
 export const folderOf = (c: CloudClip): string | null => c.meta?.folder?.trim() || null
 
-export const collectionsOf = (c: CloudClip): string[] => c.meta?.collections ?? []
+/** A collection: its id and name. */
+export type Collection = { id: string; name: string }
+
+/** The account's collections, A to Z, found by id and by name. */
+export type Collections = { list: Collection[]; byId: Map<string, Collection>; byName: Map<string, Collection> }
+
+export function collectionsIndex(list: Collection[]): Collections {
+  const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  return { list: sorted, byId: new Map(sorted.map((c) => [c.id, c])), byName: new Map(sorted.map((c) => [c.name.toLowerCase(), c])) }
+}
+
+export const NO_COLLECTIONS: Collections = collectionsIndex([])
+
+/** The collections a clip is in, by id: its details say them by id (or by
+ *  name, if an older app sent it up); one that's gone isn't one. */
+export function collectionsOf(c: CloudClip, cols: Collections): string[] {
+  const out: string[] = []
+  for (const e of c.meta?.collections ?? []) {
+    const id = cols.byId.has(e) ? e : cols.byName.get(e.toLowerCase())?.id
+    if (id && !out.includes(id)) out.push(id)
+  }
+  return out
+}
 
 /** It's an edit: its kills and markers are in the time of the recording it
  *  was cut from (which the list doesn't say how to map yet). */
@@ -76,20 +98,13 @@ export function gameFolders(clips: CloudClip[]): string[] {
   return list
 }
 
-/** Every collection's name, A to Z. */
-export function collectionNames(clips: CloudClip[]): string[] {
-  const seen = new Map<string, string>()
-  for (const c of clips) for (const n of collectionsOf(c)) if (!seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), n)
-  return [...seen.values()].sort(byName)
-}
-
 export type Filter =
   | { kind: 'all' }
   | { kind: 'shared' }
   | { kind: 'deleted' }
   | { kind: 'folder'; name: string }
   | { kind: 'other' }
-  | { kind: 'collection'; name: string }
+  | { kind: 'collection'; id: string }
 
 /** A filter's address. */
 export function filterPath(f: Filter): string {
@@ -105,7 +120,7 @@ export function filterPath(f: Filter): string {
     case 'folder':
       return `/games/${encodeURIComponent(f.name)}`
     case 'collection':
-      return `/collections/${encodeURIComponent(f.name)}`
+      return `/collections/${encodeURIComponent(f.id)}`
   }
 }
 
@@ -127,12 +142,12 @@ export function filterOf(path: string): Filter | null {
   const folder = part('/games/')
   if (folder) return { kind: 'folder', name: folder }
   const collection = part('/collections/')
-  if (collection) return { kind: 'collection', name: collection }
+  if (collection) return { kind: 'collection', id: collection }
   return null
 }
 
 /** What the filter's called, as the heading says. */
-export function filterName(f: Filter): string {
+export function filterName(f: Filter, cols: Collections = NO_COLLECTIONS): string {
   switch (f.kind) {
     case 'all':
       return 'All clips'
@@ -143,12 +158,13 @@ export function filterName(f: Filter): string {
     case 'other':
       return 'Other'
     case 'folder':
-    case 'collection':
       return f.name
+    case 'collection':
+      return cols.byId.get(f.id)?.name ?? 'Collection'
   }
 }
 
-export function inFilter(c: CloudClip, f: Filter): boolean {
+export function inFilter(c: CloudClip, f: Filter, cols: Collections = NO_COLLECTIONS): boolean {
   if (f.kind === 'deleted') return !isLive(c) && c.state === 'ready'
   if (!isLive(c)) return false
   switch (f.kind) {
@@ -161,7 +177,7 @@ export function inFilter(c: CloudClip, f: Filter): boolean {
     case 'folder':
       return folderOf(c) === f.name
     case 'collection':
-      return collectionsOf(c).some((n) => n.toLowerCase() === f.name.toLowerCase())
+      return collectionsOf(c, cols).includes(f.id)
   }
 }
 

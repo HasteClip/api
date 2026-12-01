@@ -38,7 +38,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
   const { path } = useLocation()
   const place = placeOf(path)
   useEffect(() => {
-    document.title = `${title} · HasteClip`
+    document.title = title ? `${title} · HasteClip` : 'HasteClip'
   }, [title])
   return (
     <div className="app">

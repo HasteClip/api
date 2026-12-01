@@ -165,6 +165,10 @@ export type CloudClip = {
   meta: Meta | null
 }
 
+/** One of the account's collections in the cloud (deleted ones are listed
+ *  too, so every computer that knew one learns it's gone). */
+export type CloudCollection = { id: string; name: string; updated_at: string; deleted: boolean }
+
 /** What the web changes about a clip. */
 export type ClipChange = {
   title?: string
@@ -187,4 +191,10 @@ export const cloud = {
   restore: (id: string) => post<void>(`${clipPath(id)}/restore`),
   share: (id: string) => post<{ id: string; url: string }>(`${clipPath(id)}/link`),
   unshare: (id: string) => del<void>(`${clipPath(id)}/link`),
+  collections: () => get<CloudCollection[]>('/api/cloud/collections'),
+  putCollection: (id: string, name: string) => call<void>('PUT', `/api/cloud/collections/${encodeURIComponent(id)}`, { name }),
+  deleteCollection: (id: string) => del<void>(`/api/cloud/collections/${encodeURIComponent(id)}`),
 }
+
+/** A new collection's id, as the app makes them (32 hex digits). */
+export const newId = () => crypto.randomUUID().replace(/-/g, '')

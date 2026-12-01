@@ -117,7 +117,8 @@ export function Library({ filter }: { filter: Filter }) {
   }, [viewKey])
 
   const deleted = filter.kind === 'deleted'
-  const inView = useMemo(() => (clips ?? []).filter((c) => inFilter(c, filter)), [clips, filter])
+  const collections = store.collections
+  const inView = useMemo(() => (clips ?? []).filter((c) => inFilter(c, filter, collections)), [clips, filter, collections])
   const shown = useMemo(() => {
     const found = inView.filter((c) => matchesSearch(c, q))
     if (deleted) return [...found].sort((a, b) => Date.parse(b.deleted_at ?? '') - Date.parse(a.deleted_at ?? ''))
@@ -247,7 +248,7 @@ export function Library({ filter }: { filter: Filter }) {
   const narrowMenu = (): MenuEntry[] => {
     const live = (clips ?? []).filter(isLive)
     const go = (f: Filter) => () => navigate(filterPath(f) + query({ q }))
-    const n = (f: Filter) => String((clips ?? []).filter((c) => inFilter(c, f)).length)
+    const n = (f: Filter) => String((clips ?? []).filter((c) => inFilter(c, f, collections)).length)
     const on = (f: Filter) => filterPath(f) === filterPath(filter)
     const shared = n({ kind: 'shared' })
     const gone = n({ kind: 'deleted' })
@@ -265,17 +266,25 @@ export function Library({ filter }: { filter: Filter }) {
       })),
       'sep',
       { heading: 'Collections' },
-      ...actions.collections.map((name) => ({
-        label: name,
+      ...actions.collections.map((col) => ({
+        label: col.name,
         icon: <FolderSimple size={16} />,
-        keys: n({ kind: 'collection', name }),
-        onSelect: go({ kind: 'collection', name }),
+        keys: n({ kind: 'collection', id: col.id }),
+        onSelect: go({ kind: 'collection', id: col.id }),
       })),
       { label: 'New collection…', icon: <FolderSimplePlus size={16} />, onSelect: () => actions.newCollection([]) },
     ]
   }
 
-  const title = filterName(filter)
+  // The collection shown, if it is one (its menu: rename, delete); no name
+  // until it's known.
+  const collection = filter.kind === 'collection' ? collections.byId.get(filter.id) : undefined
+  const title = filter.kind === 'collection' && !collection ? '' : filterName(filter, collections)
+  // One deleted meanwhile (here, on another computer, on the web), or an
+  // address that isn't one: all the clips instead.
+  useEffect(() => {
+    if (filter.kind === 'collection' && store.clips !== undefined && !collections.byId.has(filter.id)) navigate('/', { replace: true })
+  }, [filter, collections, store.clips])
   const keepDays = store.config?.deleted_days ?? 30
   const total = inView.length
   const countWords = q.trim() ? `${shown.length} of ${count(total, 'clip')}` : count(total, 'clip')
@@ -316,7 +325,7 @@ export function Library({ filter }: { filter: Filter }) {
             Add to collection
           </Button>
           {filter.kind === 'collection' && (
-            <Button kind="ghost" small onClick={() => void actions.putIn([...selected], filter.name, false).then(() => setSelected(new Set()))}>
+            <Button kind="ghost" small onClick={() => void actions.putIn([...selected], filter.id, false).then(() => setSelected(new Set()))}>
               Remove from collection
             </Button>
           )}
@@ -384,13 +393,14 @@ export function Library({ filter }: { filter: Filter }) {
             clips={clips}
             current={filter}
             folders={actions.folders}
-            collections={actions.collections}
+            collections={collections}
             search={q}
             onSearch={setQuery}
             storage={store.storage}
             onMove={(ids, f) => void actions.moveTo(ids, f)}
-            onCollect={(ids, name) => void actions.putIn(ids, name, true)}
+            onCollect={(ids, id) => void actions.putIn(ids, id, true)}
             onNewCollection={(ids) => actions.newCollection(ids)}
+            onCollectionMenu={(c, at) => showMenu(actions.menuForCollection(c), at)}
           />
         )}
         <div
@@ -407,7 +417,16 @@ export function Library({ filter }: { filter: Filter }) {
                 <CaretDown size={14} weight="bold" />
               </Button>
             ) : (
-              <h2 className="lib-title">{title}</h2>
+              <h2
+                className="lib-title"
+                onContextMenu={(e) => {
+                  if (!collection) return
+                  e.preventDefault()
+                  showMenu(actions.menuForCollection(collection), { x: e.clientX, y: e.clientY })
+                }}
+              >
+                {title}
+              </h2>
             )}
             {clips && <span className="lib-count tnum">{countWords}</span>}
             <span className="lib-head-end">
@@ -474,7 +493,7 @@ export function Library({ filter }: { filter: Filter }) {
               ))}
             </div>
           ) : shown.length === 0 ? (
-            <Empty filter={filter} q={q} hasAny={(clips ?? []).some(isLive)} onClear={() => setQuery('')} />
+            <Empty filter={filter} title={title} q={q} hasAny={(clips ?? []).some(isLive)} onClear={() => setQuery('')} />
           ) : days ? (
             <div ref={gridRef}>
               {days.map((d, i) => {
@@ -509,7 +528,7 @@ export function Library({ filter }: { filter: Filter }) {
   )
 }
 
-function Empty({ filter, q, hasAny, onClear }: { filter: Filter; q: string; hasAny: boolean; onClear: () => void }) {
+function Empty({ filter, title, q, hasAny, onClear }: { filter: Filter; title: string; q: string; hasAny: boolean; onClear: () => void }) {
   const store = useStore()
   if (q.trim())
     return (
@@ -522,7 +541,7 @@ function Empty({ filter, q, hasAny, onClear }: { filter: Filter; q: string; hasA
   if (filter.kind === 'collection')
     return (
       <div className="empty">
-        <h3>Nothing in {filter.name} yet</h3>
+        <h3>Nothing in {title} yet</h3>
         <p>Drag clips onto it in the list, or right-click a clip and choose Add to collection.</p>
       </div>
     )
