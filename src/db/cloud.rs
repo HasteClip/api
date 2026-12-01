@@ -20,8 +20,12 @@ pub struct CloudClip {
     pub meta: Vec<u8>,
     pub video_key: String,
     pub video_size: i64,
+    /// Its lighter version (see `0014_cloud_versions.sql`), and that
+    /// version's picture (`None` for clips sent up before it was told).
     pub web_key: Option<String>,
     pub web_size: Option<i64>,
+    pub web_width: Option<i32>,
+    pub web_height: Option<i32>,
     pub thumb_key: Option<String>,
     pub thumb_size: Option<i64>,
     pub assets_key: Option<String>,
@@ -35,6 +39,9 @@ pub struct CloudClip {
     pub width: i32,
     pub height: i32,
     pub fps: Option<f32>,
+    /// Its video's codec as the app found it (`h264`, `av1`; `None` for
+    /// clips sent up before it was told, or one the app didn't name).
+    pub codec: Option<String>,
     pub recorded_at: OffsetDateTime,
     pub deleted_at: Option<OffsetDateTime>,
     /// In Recently deleted from everywhere (the computers that have it put
@@ -53,19 +60,42 @@ impl CloudClip {
     }
 
     /// The bytes it counts against its account's storage: the clip and its
-    /// edit folder, with its original. The web copy and picture are ours to
-    /// keep.
+    /// edit folder, with its original. The lighter version and picture are
+    /// ours to keep.
     pub fn counted(&self) -> i64 {
         self.video_size + self.assets_size.unwrap_or(0) + self.original_size.unwrap_or(0)
     }
+
+    /// Whether its share link plays its lighter version rather than the
+    /// clip itself: where chats can't play the clip (bigger than they take,
+    /// or not H.264). A clip sent up before the app named codecs has a
+    /// lighter version only where it needed one, so that's always it.
+    pub fn link_plays_web(&self) -> bool {
+        self.web_key.is_some() && (self.codec.as_deref() != Some("h264") || self.video_size > CHAT_BYTES)
+    }
+
+    /// What its share link plays: the file, its size and its picture.
+    pub fn link_file(&self) -> (&str, i64, i32, i32) {
+        match (&self.web_key, self.web_size) {
+            (Some(key), Some(size)) if self.link_plays_web() => {
+                let picture = self.web_width.zip(self.web_height).unwrap_or((self.width, self.height));
+                (key, size, picture.0, picture.1)
+            }
+            _ => (&self.video_key, self.video_size, self.width, self.height),
+        }
+    }
 }
+
+/// The most a video can be and still play right in a chat: Discord's line,
+/// reported at 100 MB and not documented (the app's `LINK_MAX_MB`).
+pub const CHAT_BYTES: i64 = 100 << 20;
 
 macro_rules! cloud_clips {
     ($rest:literal) => {
         concat!(
-            "select id, account_id, state, wrapped_key, meta, video_key, video_size, web_key, web_size, thumb_key, ",
-            "thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, height, ",
-            "fps, recorded_at, ",
+            "select id, account_id, state, wrapped_key, meta, video_key, video_size, web_key, web_size, web_width, ",
+            "web_height, thumb_key, thumb_size, assets_key, assets_size, original_key, original_size, uploads, ",
+            "duration_ms, width, height, fps, codec, recorded_at, ",
             "deleted_at, deleted_everywhere, meta_version, replaces, (wave is not null) as has_wave from cloud_clips ",
             $rest
         )
@@ -95,6 +125,8 @@ pub struct NewCloudClip<'a> {
     pub video_size: i64,
     pub web_key: Option<&'a str>,
     pub web_size: Option<i64>,
+    pub web_width: Option<i32>,
+    pub web_height: Option<i32>,
     pub thumb_key: Option<&'a str>,
     pub thumb_size: Option<i64>,
     pub assets_key: Option<&'a str>,
@@ -106,6 +138,7 @@ pub struct NewCloudClip<'a> {
     pub width: i32,
     pub height: i32,
     pub fps: Option<f32>,
+    pub codec: Option<&'a str>,
     pub recorded_at: OffsetDateTime,
     pub replaces: Option<&'a str>,
 }
@@ -114,8 +147,9 @@ pub async fn add(db: &PgPool, c: &NewCloudClip<'_>) -> sqlx::Result<()> {
     sqlx::query(
         "insert into cloud_clips (id, account_id, wrapped_key, meta, video_key, video_size, web_key, web_size, \
          thumb_key, thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, \
-         height, fps, recorded_at, replaces) \
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
+         height, fps, recorded_at, replaces, web_width, web_height, codec) \
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, \
+         $23, $24)",
     )
     .bind(c.id)
     .bind(c.account_id)
@@ -138,6 +172,9 @@ pub async fn add(db: &PgPool, c: &NewCloudClip<'_>) -> sqlx::Result<()> {
     .bind(c.fps)
     .bind(c.recorded_at)
     .bind(c.replaces)
+    .bind(c.web_width)
+    .bind(c.web_height)
+    .bind(c.codec)
     .execute(db)
     .await
     .map(drop)
@@ -370,17 +407,18 @@ pub async fn add_link(db: &PgPool, l: &NewLink<'_>) -> sqlx::Result<()> {
 /// A new version of a cloud clip is uploaded: its link (if any) moves to it,
 /// with what it plays now.
 pub async fn move_link(db: &PgPool, from: &str, to: &CloudClip) -> sqlx::Result<()> {
+    let (key, size, width, height) = to.link_file();
     sqlx::query(
         "update clips set cloud_clip_id = $2, video_key = $3, size = $4, duration_ms = $5, width = $6, height = $7, \
          fps = $8, version = version + 1 where cloud_clip_id = $1",
     )
     .bind(from)
     .bind(&to.id)
-    .bind(to.web_key.as_deref().unwrap_or(&to.video_key))
-    .bind(to.web_size.unwrap_or(to.video_size))
+    .bind(key)
+    .bind(size)
     .bind(to.duration_ms)
-    .bind(to.width)
-    .bind(to.height)
+    .bind(width)
+    .bind(height)
     .bind(to.fps)
     .execute(db)
     .await
@@ -392,6 +430,60 @@ mod tests {
     use super::*;
     use crate::db::accounts;
 
+    /// A ready clip of `video_size` bytes in `codec`, with a lighter version.
+    fn stored(video_size: i64, codec: Option<&str>) -> CloudClip {
+        CloudClip {
+            id: "c".into(),
+            account_id: 1,
+            state: "ready".into(),
+            wrapped_key: Vec::new(),
+            meta: Vec::new(),
+            video_key: "cloud/c/video".into(),
+            video_size,
+            web_key: Some("cloud/c/web".into()),
+            web_size: Some(30 << 20),
+            web_width: Some(1280),
+            web_height: Some(720),
+            thumb_key: None,
+            thumb_size: None,
+            assets_key: None,
+            assets_size: None,
+            original_key: None,
+            original_size: None,
+            uploads: Json(std::collections::HashMap::new()),
+            duration_ms: 60_000,
+            width: 2560,
+            height: 1440,
+            fps: Some(60.0),
+            codec: codec.map(str::to_owned),
+            recorded_at: OffsetDateTime::now_utc(),
+            deleted_at: None,
+            deleted_everywhere: false,
+            meta_version: 0,
+            replaces: None,
+            has_wave: false,
+        }
+    }
+
+    /// A share link plays the clip itself where chats can (H.264, under
+    /// 100 MB), else its lighter version; a clip sent up before codecs were
+    /// named made one only where it needed it.
+    #[test]
+    fn links_play_the_clip_itself_where_chats_can() {
+        let small = stored(40 << 20, Some("h264"));
+        assert!(!small.link_plays_web());
+        assert_eq!(small.link_file(), ("cloud/c/video", 40 << 20, 2560, 1440));
+        let big = stored(300 << 20, Some("h264"));
+        assert_eq!(big.link_file(), ("cloud/c/web", 30 << 20, 1280, 720));
+        assert!(stored(40 << 20, Some("av1")).link_plays_web());
+        assert!(stored(40 << 20, None).link_plays_web());
+        let none = CloudClip { web_key: None, web_size: None, ..stored(300 << 20, Some("h264")) };
+        assert_eq!(none.link_file().0, "cloud/c/video");
+        // Its picture not said: the clip's (the same shape).
+        let unsaid = CloudClip { web_width: None, web_height: None, ..stored(300 << 20, None) };
+        assert_eq!(unsaid.link_file(), ("cloud/c/web", 30 << 20, 2560, 1440));
+    }
+
     fn clip<'a>(id: &'a str, account: i64, uploads: &'a std::collections::HashMap<String, String>) -> NewCloudClip<'a> {
         NewCloudClip {
             id,
@@ -402,6 +494,8 @@ mod tests {
             video_size: 1000,
             web_key: Some("cloud/x/web"),
             web_size: Some(100),
+            web_width: Some(1280),
+            web_height: Some(720),
             thumb_key: None,
             thumb_size: None,
             assets_key: Some("cloud/x/assets"),
@@ -413,6 +507,7 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: Some(60.0),
+            codec: Some("h264"),
             recorded_at: OffsetDateTime::now_utc(),
             replaces: None,
         }

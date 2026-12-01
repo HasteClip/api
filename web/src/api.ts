@@ -146,15 +146,26 @@ export type CloudClip = {
   duration_ms: number
   width: number
   height: number
+  fps?: number | null
+  /** Its video's codec as the app named it (`h264`, `av1`): the player
+   *  plays the clip itself only where the browser can. */
+  codec?: string | null
   /** Bytes it counts against the storage (its original too). */
   size: number
+  /** The clip itself, in bytes (with its length, its bitrate). */
+  video_size?: number
   /** Of those, the recording an edited clip was cut from. */
   original_size: number
   has_original: boolean
   /** The clips it's a newer version of. */
   replaced: string[]
-  /** A smaller copy for watching: the clip itself is "Original quality". */
+  /** It has a lighter version (720p, for slower connections and browsers
+   *  that can't play the clip itself): `…/video` plays it, `?original=1`
+   *  the clip itself. Its size, and its picture once the app says it. */
   has_web: boolean
+  web_size?: number | null
+  web_width?: number | null
+  web_height?: number | null
   has_thumb: boolean
   /** It has a waveform for the player (`…/wave`). */
   has_wave: boolean

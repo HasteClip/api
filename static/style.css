@@ -143,6 +143,41 @@ h1 {
 }
 .report:hover { color: var(--ink-2); text-decoration: underline; }
 
+/* A cloud clip's Quality: which of its versions plays (static/clip.js). */
+.quality {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-3);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.quality[hidden] { display: none; }
+.quality select {
+  appearance: none;
+  padding: 5px 30px 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.quality select:hover { background: var(--control-h); }
+.quality::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--ink-2);
+  border-bottom: 1.5px solid var(--ink-2);
+  transform: translateY(-75%) rotate(45deg);
+  pointer-events: none;
+}
+
 .made {
   display: flex;
   flex-wrap: wrap;

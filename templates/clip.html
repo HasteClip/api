@@ -29,16 +29,34 @@
 {% block theme %}{% endblock %}
 
 {% block main %}
+{% if let Some(q) = versions %}
+<div class="player" data-original="{{ q.original_url }}" data-light="{{ q.light_url }}" data-codec="{{ q.codec }}" data-kbps="{{ q.kbps }}" data-start="{{ q.start }}">
+  <video{% if let Some(thumb) = thumb_url %} poster="{{ thumb }}"{% endif %} width="{{ width }}" height="{{ height }}" controls playsinline preload="metadata">
+    <source src="{{ q.original_url }}" type="{{ q.original_type }}">
+    <source src="{{ q.light_url }}" type="video/mp4">
+  </video>
+</div>
+{% else %}
 <div class="player">
   <video src="{{ video_url }}"{% if let Some(thumb) = thumb_url %} poster="{{ thumb }}"{% endif %} width="{{ width }}" height="{{ height }}" controls playsinline preload="metadata"></video>
 </div>
+{% endif %}
 <div class="info">
   <div>
     <h1>{{ title }}</h1>
     <p class="meta">{{ meta }}</p>
   </div>
   <div class="links">
-    {% if let Some((label, href)) = switch %}<a class="report" href="{{ href }}">{{ label }}</a>{% endif %}
+    {% if let Some(q) = versions %}
+    <label class="quality" hidden>
+      <span>Quality</span>
+      <select>
+        <option value="auto">Auto</option>
+        <option value="original" data-name="{{ q.original_name }}">{{ q.original_name }} (Original)</option>
+        <option value="light" data-name="{{ q.light_name }}">{{ q.light_label }}</option>
+      </select>
+    </label>
+    {% endif %}
     <a class="report" href="/{{ id }}/report">Report</a>
   </div>
 </div>
@@ -46,4 +64,5 @@
   <p><strong>Shared with HasteClip</strong>Keep a replay buffer running, press a key when something happens, and share it. Free, no account, no watermark.</p>
   <a class="button quiet" href="https://hasteclip.com">See how it works</a>
 </aside>
+{% if versions.is_some() %}<script>{{ script|safe }}</script>{% endif %}
 {% endblock %}

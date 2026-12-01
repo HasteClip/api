@@ -23,7 +23,9 @@
 //!   cloud (`{"clips": [ids]}`, all of them each time): the list says which
 //!   of the account's other computers have each clip.
 //! - `POST /v1/cloud/clips/{id}/link`: a share link for it, at once: it plays
-//!   the web copy that's already uploaded, decrypted as it goes out.
+//!   the clip itself where chats play it (H.264, under 100 MB), else its
+//!   lighter version, both already uploaded and decrypted as they go out;
+//!   its page offers both (see `pages.rs`).
 //!
 //! Recently deleted keeps clips 30 days. When a plan ends, its clips stay 90
 //! days, to download or keep with a new plan; nothing new uploads meanwhile.
@@ -67,6 +69,12 @@ const MAX_WAVE: usize = 1 + 3 * 4096;
 /// opens a clip).
 const PLAY_LINK_LIFE: i64 = 12 * 60 * 60;
 const MAX_DURATION_MS: i32 = 24 * 60 * 60 * 1000;
+
+/// Whether `c` is a codec's name as the app gives one (ffprobe's: `h264`,
+/// `av1`, `hevc`): a few lowercase letters and digits.
+fn is_codec_name(c: &str) -> bool {
+    (1..=16).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
 
 fn master(app: &App) -> Result<&[u8; 32], ApiError> {
     app.config.master_key.as_ref().ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Cloud storage isn't here yet."))
@@ -163,8 +171,14 @@ pub struct Listed {
     duration_ms: i32,
     width: i32,
     height: i32,
+    fps: Option<f32>,
+    /// Its video's codec (`h264`, `av1`): the web player plays the clip
+    /// itself only where the browser can. `None`: not known.
+    codec: Option<String>,
     /// Bytes it counts against the storage.
     size: i64,
+    /// The clip itself, in bytes (its bitrate, with its length).
+    video_size: i64,
     /// Of those, its original recording's (an edited clip's): kept to edit
     /// it again.
     original_size: i64,
@@ -173,9 +187,12 @@ pub struct Listed {
     /// The clips it's a new version of (edits), which are gone: a computer
     /// that still knows one of them knows this one.
     replaced: Vec<String>,
-    /// It has a smaller copy for watching: the clip itself is then its
-    /// "Original quality".
+    /// It has a lighter version (720p, for slower connections, chats and
+    /// any browser): its size, and its picture when the app said it.
     has_web: bool,
+    web_size: Option<i64>,
+    web_width: Option<i32>,
+    web_height: Option<i32>,
     has_thumb: bool,
     /// It has a waveform (`…/wave`).
     has_wave: bool,
@@ -262,10 +279,16 @@ pub struct NewClip {
     width: i32,
     height: i32,
     fps: Option<f32>,
-    /// The plain sizes of its files: the clip, its web copy, its picture, its
-    /// edit folder (a zip, without the original), its original recording.
+    /// Its video's codec, as the app names it (`h264`, `av1`).
+    codec: Option<String>,
+    /// The plain sizes of its files: the clip, its lighter version, its
+    /// picture, its edit folder (a zip, without the original), its original
+    /// recording.
     video_size: i64,
     web_size: Option<i64>,
+    /// The lighter version's picture.
+    web_width: Option<i32>,
+    web_height: Option<i32>,
     thumb_size: Option<i64>,
     assets_size: Option<i64>,
     original_size: Option<i64>,
@@ -334,11 +357,17 @@ pub async fn create(
     if n.thumb_size.is_some_and(|t| t > MAX_THUMB) {
         return Err(bad("The clip's picture is too big."));
     }
+    let side = |s: Option<i32>| s.is_none_or(|s| (1..=16_384).contains(&s));
     if !(1..=MAX_DURATION_MS).contains(&n.duration_ms)
         || !(1..=16_384).contains(&n.width)
         || !(1..=16_384).contains(&n.height)
+        || !side(n.web_width)
+        || !side(n.web_height)
     {
         return Err(bad("The clip's length or size isn't right."));
+    }
+    if n.codec.as_deref().is_some_and(|c| !is_codec_name(c)) {
+        return Err(bad("The clip's codec isn't right."));
     }
     let r = room(&app, account).await?;
     if !r.writable {
@@ -397,6 +426,9 @@ pub async fn create(
         None => None,
     };
     let original_key = kept.as_ref().map(|k| k.0.as_str()).or(original.as_ref().map(|o| o.0.as_str()));
+    // The lighter version's picture: both sides or neither, and only with
+    // the version itself.
+    let web_picture = n.web_size.and(n.web_width.zip(n.web_height));
     let original_size = kept.as_ref().map(|k| k.1).or(n.original_size);
     let thumb = n.thumb_size.map(|s| {
         let size = crypt::encrypted_len(s as u64);
@@ -413,6 +445,8 @@ pub async fn create(
             video_size: n.video_size,
             web_key: web.as_ref().map(|w| w.0.as_str()),
             web_size: n.web_size,
+            web_width: web_picture.map(|p| p.0),
+            web_height: web_picture.map(|p| p.1),
             thumb_key: thumb.as_ref().map(|t| t.0.as_str()),
             thumb_size: n.thumb_size,
             assets_key: assets.as_ref().map(|a| a.0.as_str()),
@@ -424,6 +458,7 @@ pub async fn create(
             width: n.width,
             height: n.height,
             fps: n.fps,
+            codec: n.codec.as_deref(),
             recorded_at,
             replaces: replaced.as_ref().map(|c| c.id.as_str()),
         },
@@ -547,11 +582,17 @@ async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>, held_on: Vec<St
         duration_ms: c.duration_ms,
         width: c.width,
         height: c.height,
+        fps: c.fps,
+        codec: c.codec.clone(),
         size: c.counted(),
+        video_size: c.video_size,
         original_size: c.original_size.unwrap_or(0),
         has_original: c.assets_key.is_some() || c.original_key.is_some(),
         replaced,
         has_web: c.web_key.is_some(),
+        web_size: c.web_key.as_ref().and(c.web_size),
+        web_width: c.web_width,
+        web_height: c.web_height,
         has_thumb: c.thumb_key.is_some(),
         has_wave: c.has_wave,
         deleted_at: rfc3339(c.deleted_at),
@@ -901,6 +942,7 @@ pub async fn share(app: &App, account: &Account, uploader: i64, id: &str) -> Res
     }
     let n = names(&open_meta(&key_of(app, &clip)?, &clip));
     let link_id = ids::clip_id();
+    let (video_key, size, width, height) = clip.link_file();
     db::add_link(
         &app.db,
         &db::NewLink {
@@ -909,11 +951,11 @@ pub async fn share(app: &App, account: &Account, uploader: i64, id: &str) -> Res
             cloud_clip_id: &clip.id,
             title: if n.title.is_empty() { "Clip" } else { &n.title },
             game: n.game.as_deref(),
-            video_key: clip.web_key.as_deref().unwrap_or(&clip.video_key),
-            size: clip.web_size.unwrap_or(clip.video_size),
+            video_key,
+            size,
             duration_ms: clip.duration_ms,
-            width: clip.width,
-            height: clip.height,
+            width,
+            height,
             fps: clip.fps,
         },
     )
@@ -949,7 +991,7 @@ pub async fn purge(app: &App, clip: &CloudClip) -> Result<(), String> {
     Ok(())
 }
 
-/// A clip for its owner to watch: the web copy, or the clip itself
+/// A clip for its owner to watch: its lighter version, or the clip itself
 /// (`original`), decrypted. Recently deleted ones too: they're still theirs.
 pub async fn stream(
     app: &App,
@@ -1043,9 +1085,7 @@ pub fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
     (from <= to && from < len).then_some((from, to))
 }
 
-/// The cloud clip's web copy (or, `original`, the clip itself), decrypted,
-/// the part `headers` asks for, as it comes from the bucket.
-/// Which of a clip's files plays: its copy for browsers (the clip itself
+/// Which of a clip's files plays: its lighter version (the clip itself
 /// when it has none), the clip itself, or the recording it was cut from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Which {
@@ -1068,7 +1108,7 @@ impl Which {
     }
 }
 
-/// The clip's copy for browsers, or (`original`) the clip itself.
+/// The clip's lighter version, or (`original`) the clip itself.
 pub async fn play(app: &App, clip: &CloudClip, original: bool, headers: &HeaderMap) -> Response {
     play_file(app, clip, if original { Which::Video } else { Which::Web }, headers).await
 }
@@ -1260,6 +1300,16 @@ pub async fn play_file(app: &App, clip: &CloudClip, which: Which, headers: &Head
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codecs_are_named_as_the_app_names_them() {
+        for ok in ["h264", "av1", "hevc", "vp9"] {
+            assert!(is_codec_name(ok), "{ok}");
+        }
+        for bad in ["", "H264", "h.264", "<script>", "averyveryverylongname"] {
+            assert!(!is_codec_name(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn waves_are_checked() {
