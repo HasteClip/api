@@ -21,8 +21,10 @@ type Store = {
   reloadAccount: () => Promise<void>
   /** Change clips' details (their name, folder, collections or markers). */
   change: (ids: string[], c: (clip: CloudClip) => ClipChange) => Promise<void>
-  /** To Recently deleted, or back out; or gone for good. */
+  /** To Recently deleted (from everywhere, or only from the cloud: the
+   *  computers that have them keep theirs), or back out; or gone for good. */
   remove: (ids: string[]) => Promise<void>
+  removeFromCloud: (ids: string[]) => Promise<void>
   restore: (ids: string[]) => Promise<void>
   deleteNow: (ids: string[]) => Promise<void>
   share: (id: string) => Promise<string>
@@ -185,7 +187,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           (id) => cloud.change(id, wanted.get(id) ?? {}),
         )
       },
-      remove: (ids) => optimistic(ids, (x) => ({ ...x, deleted_at: new Date().toISOString() }), (id) => cloud.remove(id)),
+      remove: (ids) => optimistic(ids, (x) => ({ ...x, deleted_at: new Date().toISOString(), deleted_everywhere: true }), (id) => cloud.remove(id)),
+      removeFromCloud: (ids) => optimistic(ids, (x) => ({ ...x, deleted_at: new Date().toISOString(), deleted_everywhere: false }), (id) => cloud.removeFromCloud(id)),
       restore: (ids) => optimistic(ids, (x) => ({ ...x, deleted_at: null }), (id) => cloud.restore(id)),
       deleteNow: (ids) => optimistic(ids, () => null, (id) => cloud.remove(id, true)),
       share: async (id) => {

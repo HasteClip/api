@@ -17,6 +17,9 @@ import {
   sorted,
   titleForStem,
   titleOf,
+  allHeld,
+  deleteWord,
+  keptOn,
   type Filter,
 } from './model'
 
@@ -39,6 +42,8 @@ function clip(over: Partial<CloudClip> & { file?: string; folder?: string | null
     has_thumb: true,
     has_wave: false,
     deleted_at: null,
+    deleted_everywhere: true,
+    held_on: [],
     link: null,
     link_views: null,
     meta: { file: file ?? 'clip_2026-11-30_14-51-01.mp4', folder: folder === undefined ? 'CS2' : folder, collections: collections ?? [] },
@@ -179,5 +184,19 @@ describe('old addresses', () => {
     expect(newestVersion([v1], 'v1')?.id).toBe('v1')
     expect(newestVersion([v3, { ...v2gone, id: 'v2' }], 'v1')?.id).toBe('v3')
     expect(newestVersion([v3], 'nope')).toBeUndefined()
+  })
+})
+
+describe('deleting from the cloud or everywhere', () => {
+  it('says everywhere when a computer has it too, and where it stays', () => {
+    const mac = clip({ id: 'a', held_on: ['MacBook Pro'] })
+    const both = clip({ id: 'b', held_on: ['Gaming PC', 'MacBook Pro'] })
+    const cloudOnly = clip({ id: 'c' })
+    expect(deleteWord([mac])).toBe('Delete everywhere')
+    expect(deleteWord([cloudOnly])).toBe('Delete')
+    expect(deleteWord([mac, cloudOnly])).toBe('Delete 2 clips everywhere')
+    expect(allHeld([mac, both])).toBe(true)
+    expect(allHeld([mac, cloudOnly])).toBe(false)
+    expect(keptOn([mac, both])).toEqual(['Gaming PC', 'MacBook Pro'])
   })
 })

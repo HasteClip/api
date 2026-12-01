@@ -160,6 +160,11 @@ export type CloudClip = {
   has_wave: boolean
   /** In Recently deleted since then. */
   deleted_at: string | null
+  /** In Recently deleted from everywhere, not only from the cloud (the
+   *  computers that have it keep theirs then). */
+  deleted_everywhere: boolean
+  /** The account's computers that have it, as it is in the cloud, by name. */
+  held_on: string[]
   link: string | null
   link_views: number | null
   meta: Meta | null
@@ -188,6 +193,8 @@ export const cloud = {
   storage: () => get<Storage>('/api/cloud'),
   change: (id: string, c: ClipChange) => patch<void>(clipPath(id), c),
   remove: (id: string, now = false) => del<void>(`${clipPath(id)}${now ? '?now=1' : ''}`),
+  /** Only from the cloud: the computers that have it keep it. */
+  removeFromCloud: (id: string) => del<void>(`${clipPath(id)}?from=cloud`),
   restore: (id: string) => post<void>(`${clipPath(id)}/restore`),
   share: (id: string) => post<{ id: string; url: string }>(`${clipPath(id)}/link`),
   unshare: (id: string) => del<void>(`${clipPath(id)}/link`),

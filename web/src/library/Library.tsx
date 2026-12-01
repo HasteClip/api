@@ -35,6 +35,7 @@ import { Glass } from './Glass'
 import {
   byDay,
   collectionsOf,
+  deleteWord,
   filterName,
   filterPath,
   folderOf,
@@ -394,7 +395,7 @@ export function Library({ filter }: { filter: Filter }) {
               void actions.remove(ids)
             }}
           >
-            {selection.length === 1 ? 'Delete' : `Delete ${selection.length}`}
+            {deleteWord(selection).replace(' clips', '')}
           </Button>
         </>
       )}

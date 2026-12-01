@@ -4,6 +4,8 @@
 
 import {
   ArrowSquareOut,
+  CheckCircle,
+  CloudX,
   Copy,
   DownloadSimple,
   FolderSimple,
@@ -14,19 +16,18 @@ import {
   PencilSimple,
   Play,
   Trash,
-  CheckCircle,
   WarningCircle,
 } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
 import { said, type CloudClip } from '../api'
-import { count } from '../format'
+import { andList, bytes, count } from '../format'
 import { navigate, query } from '../router'
 import { useStore } from '../store'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import type { MenuEntry } from '../ui/Menu'
 import { useToast } from '../ui/Toast'
-import { collectionsOf, filterPath, folderOf, gameFolders, isEdited, isLive, titleOf, type Collection, type Filter } from './model'
+import { allHeld, collectionsOf, deleteWord, filterPath, folderOf, gameFolders, isEdited, isLive, keptOn, titleOf, type Collection, type Filter } from './model'
 
 type Dialogs =
   | { kind: 'rename'; clip: CloudClip }
@@ -35,6 +36,7 @@ type Dialogs =
   | { kind: 'delete-collection'; collection: Collection }
   | { kind: 'share'; clip: CloudClip }
   | { kind: 'forget'; ids: string[] }
+  | { kind: 'from-cloud'; ids: string[]; after?: () => void }
   | null
 
 /** Save a file from this site, as a link clicked with "download" would. */
@@ -93,11 +95,37 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
   }
 
   const remove = async (ids: string[]) => {
+    const picked = (store.clips ?? []).filter((c) => ids.includes(c.id))
+    const everywhere = picked.some((c) => c.held_on.length > 0)
+    const n = ids.length
     try {
       await store.remove(ids)
       toast({
         icon: <Trash size={18} />,
-        text: ids.length === 1 ? 'Moved to Recently deleted' : `Moved ${count(ids.length, 'clip')} to Recently deleted`,
+        text: everywhere
+          ? n === 1
+            ? 'Deleted everywhere. It’s in Recently deleted for 30 days'
+            : `Deleted ${count(n, 'clip')} everywhere. They’re in Recently deleted for 30 days`
+          : n === 1
+            ? 'Moved to Recently deleted'
+            : `Moved ${count(n, 'clip')} to Recently deleted`,
+        action: { label: 'Undo', run: () => void store.restore(ids).catch(failed) },
+      })
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  /** Only from the cloud (into Recently deleted): the computers that have
+   *  them keep theirs. */
+  const removeFromCloud = async (ids: string[]) => {
+    const picked = (store.clips ?? []).filter((c) => ids.includes(c.id))
+    const on = andList(keptOn(picked))
+    try {
+      await store.removeFromCloud(ids)
+      toast({
+        icon: <CloudX size={18} />,
+        text: ids.length === 1 ? `Deleted from the cloud. It stays on ${on}` : `Deleted ${count(ids.length, 'clip')} from the cloud. They stay on ${on}`,
         action: { label: 'Undo', run: () => void store.restore(ids).catch(failed) },
       })
     } catch (e) {
@@ -224,7 +252,13 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
         },
       context?.onSelect && !opts.player && { label: context.selecting ? 'Deselect' : 'Select', onSelect: () => context.onSelect?.(ids) },
       'sep',
-      { label: n === 1 ? 'Delete' : `Delete ${count(n, 'clip')}`, icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: () => void remove(ids) },
+      allHeld(clips) && {
+        label: n === 1 ? 'Delete from cloud…' : `Delete ${count(n, 'clip')} from cloud…`,
+        icon: <CloudX size={16} />,
+        danger: true,
+        onSelect: () => setDialog({ kind: 'from-cloud', ids }),
+      },
+      { label: deleteWord(clips), icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: () => void remove(ids) },
     ]
   }
 
@@ -300,6 +334,11 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
       {dialog?.kind === 'share' && (
         <ShareDialog clipId={dialog.clip.id} onClose={() => setDialog(null)} onUnshare={(c) => void unshare(c)} onFailed={failed} />
       )}
+      {dialog?.kind === 'from-cloud' && <FromCloudDialog clips={(store.clips ?? []).filter((c) => dialog.ids.includes(c.id))} onClose={() => setDialog(null)} onDelete={() => {
+        const { ids, after } = dialog
+        setDialog(null)
+        void removeFromCloud(ids).then(() => after?.())
+      }} />}
       {dialog?.kind === 'forget' && (
         <Dialog
           title={dialog.ids.length === 1 ? 'Delete it for good?' : `Delete ${count(dialog.ids.length, 'clip')} for good?`}
@@ -336,6 +375,9 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
     download,
     play,
     remove,
+    removeFromCloud,
+    /** "Delete from the cloud?" for these clips (`after`: once they are). */
+    askRemoveFromCloud: (ids: string[], after?: () => void) => setDialog({ kind: 'from-cloud', ids, after }),
     restore,
     moveTo,
     putIn,
@@ -536,5 +578,31 @@ function ShareDialog({
         </div>
       )}
     </Dialog>
+  )
+}
+
+/** "Delete from the cloud?": where the clips stay, the room it frees, and a
+ *  link that stops. */
+function FromCloudDialog({ clips, onClose, onDelete }: { clips: CloudClip[]; onClose: () => void; onDelete: () => void }) {
+  const n = clips.length
+  const on = andList(keptOn(clips))
+  const room = clips.reduce((sum, c) => sum + c.size, 0)
+  const shared = clips.filter((c) => c.link).length
+  const link = shared === 0 ? '' : n === 1 ? ' Its link stops working too.' : shared === 1 ? ' One of them is shared: that link stops working too.' : ` ${shared} of them are shared: those links stop working too.`
+  return (
+    <Dialog
+      title={n === 1 ? 'Delete from the cloud?' : `Delete ${count(n, 'clip')} from the cloud?`}
+      text={`${n === 1 ? 'It stays' : 'They stay'} on ${on}. ${n === 1 ? 'Its' : 'Their'} ${bytes(room)} of cloud storage is free now, and Recently deleted keeps the cloud copy for 30 days.${link}`}
+      onClose={onClose}
+      onSubmit={onDelete}
+      buttons={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="danger" type="submit">
+            Delete from cloud
+          </Button>
+        </>
+      }
+    />
   )
 }

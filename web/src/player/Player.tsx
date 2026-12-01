@@ -8,6 +8,7 @@ import {
   BookmarkSimple,
   CaretLeft,
   CaretRight,
+  CloudX,
   CornersIn,
   CornersOut,
   DotsThree,
@@ -30,7 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { clipUrl, type CloudClip } from '../api'
 import { timecode } from '../format'
 import { useClipActions } from '../library/actions'
-import { filterOf, filterPath, inFilter, isEdited, isLive, newestVersion, pinsOf, sorted, sourceTime, spanOf, titleOf, type Filter, type Pin } from '../library/model'
+import { allHeld, deleteWord, filterOf, filterPath, inFilter, isEdited, isLive, newestVersion, pinsOf, sorted, sourceTime, spanOf, titleOf, type Filter, type Pin } from '../library/model'
 import { navigate, query, useLocation } from '../router'
 import { useStore } from '../store'
 import { Button } from '../ui/Button'
@@ -262,12 +263,16 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     toast({ icon: <BookmarkSimple size={18} weight="fill" />, text: there !== undefined ? 'Marker taken away' : `Marker added at ${timecode(t)}` })
   }, [span, deleted, markers, time, clip.id])
 
-  const removeClip = useCallback(() => {
+  // Once it's gone from the cloud's clips: on to the next, or back.
+  const moveOn = useCallback(() => {
     const to = next ?? prev
-    void actions.remove([clip.id])
     if (to) open(to)
     else navigate(back)
-  }, [next, prev, actions, clip.id, open, back])
+  }, [next, prev, open, back])
+  const removeClip = useCallback(() => {
+    void actions.remove([clip.id])
+    moveOn()
+  }, [actions, clip.id, moveOn])
 
   // Scrolling over the picture or the controls scrubs, as in the app: a
   // timeline's width of scrolling goes through the whole clip, down or left
@@ -417,7 +422,8 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
             },
           { label: 'Keyboard shortcuts', icon: <Keyboard size={16} />, keys: '?', onSelect: () => setKeysOpen(true) },
           'sep',
-          { label: 'Delete', icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: removeClip },
+          allHeld([clip]) && { label: 'Delete from cloud…', icon: <CloudX size={16} />, danger: true, onSelect: () => actions.askRemoveFromCloud([clip.id], moveOn) },
+          { label: deleteWord([clip]), icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: removeClip },
         ]
 
   const speedMenu: MenuEntry[] = SPEEDS.map((s) => ({

@@ -5,7 +5,7 @@
 import { CheckCircle, Circle, Export, LinkSimple, Scissors, CloudArrowUp } from '@phosphor-icons/react'
 import { memo, type MouseEvent } from 'react'
 import { clipUrl, type CloudClip } from '../api'
-import { clipSize, date, length, savedAt } from '../format'
+import { andList, clipSize, date, length, savedAt } from '../format'
 import { pressOnClip } from './drag'
 import { GameIcon } from './GameIcon'
 import { isEdited, folderOf, titleOf } from './model'
@@ -88,7 +88,10 @@ export const Card = memo(function Card({ clip, href, selected, selecting, goesOn
         </a>
         <div className="card-meta">
           {goesOn ? (
-            <span>Goes for good on {date(goesOn)}</span>
+            <span>
+              {!clip.deleted_everywhere && clip.held_on.length > 0 && `Still on ${andList(clip.held_on)}. `}
+              Goes for good on {date(goesOn)}
+            </span>
           ) : (
             <>
               <span className="card-game">
