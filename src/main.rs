@@ -13,6 +13,7 @@ mod admin;
 mod api;
 mod auth;
 mod billing;
+mod changes;
 mod cleanup;
 mod cloud;
 mod collections;
@@ -67,6 +68,8 @@ pub struct App {
     pub prices: billing::Prices,
     /// Games' icons, from Discord's list (see `games.rs`).
     pub games: games::Games,
+    /// Requests waiting for their accounts' cloud to change (`changes.rs`).
+    pub changes: Arc<changes::Changes>,
 }
 
 impl App {
@@ -113,6 +116,7 @@ async fn run() -> Result<(), String> {
         http,
         prices: billing::Prices::default(),
         games: games::Games::default(),
+        changes: Arc::default(),
     });
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -124,6 +128,7 @@ async fn run() -> Result<(), String> {
         tracing::warn!("bucket: {e}");
     }
     cleanup::spawn(app.clone());
+    changes::listen(app.db.clone(), app.changes.clone());
 
     // Signing up is rare (once per app), so it's held tightest; reports
     // next; the rest is a few calls per shared clip.
@@ -155,6 +160,7 @@ async fn run() -> Result<(), String> {
         .route("/api/billing/keep", post(web::keep).layer(limits::layer(&calls)))
         .route("/api/cloud", get(web::cloud_storage))
         .route("/api/cloud/clips", get(web::cloud_clips))
+        .route("/api/cloud/changes", get(web::cloud_changes))
         .route("/api/cloud/clips/{id}", axum::routing::patch(web::cloud_change).delete(web::cloud_delete))
         .route("/api/cloud/clips/{id}/thumb", get(web::cloud_thumb))
         .route("/api/cloud/clips/{id}/wave", get(web::cloud_wave))
@@ -206,6 +212,7 @@ async fn run() -> Result<(), String> {
                 .route("/v1/cloud/clips/{id}/thumb", get(cloud::thumb))
                 .route("/v1/cloud/clips/{id}/wave", axum::routing::put(cloud::put_wave))
                 .route("/v1/cloud/held", axum::routing::put(cloud::put_held))
+                .route("/v1/cloud/changes", get(changes::changes))
                 .route("/v1/cloud/collections", get(collections::list))
                 .route("/v1/cloud/collections/{id}", axum::routing::put(collections::set).delete(collections::delete))
                 .route("/v1/cloud/clips/{id}/restore", post(cloud::restore))
@@ -233,7 +240,14 @@ async fn run() -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("listen on {addr}: {e}"))?;
     tracing::info!("listening on {addr}");
     axum::serve(listener, service.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(stopped())
+        // Requests waiting for changes answer at once, not when their wait's up.
+        .with_graceful_shutdown({
+            let changes = app.changes.clone();
+            async move {
+                stopped().await;
+                changes.stop();
+            }
+        })
         .await
         .map_err(|e| e.to_string())?;
     // Don't lose the last half minute of views and totals.

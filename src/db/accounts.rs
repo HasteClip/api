@@ -74,6 +74,11 @@ pub async fn account_by_email(db: &PgPool, email: &str) -> sqlx::Result<Option<A
 
 /// The account for `email` (lowercased by the caller), made if there's
 /// none yet.
+/// Account `id`'s cloud change count (see `changes.rs`).
+pub async fn cloud_version(db: &PgPool, id: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar("select cloud_version from accounts where id = $1").bind(id).fetch_optional(db).await.map(|v| v.unwrap_or(0))
+}
+
 pub async fn account_for_email(db: &PgPool, email: &str) -> sqlx::Result<Account> {
     sqlx::query("insert into accounts (email) values ($1) on conflict (email) do nothing")
         .bind(email)
