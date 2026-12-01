@@ -195,6 +195,14 @@ export const cloud = {
   remove: (id: string, now = false) => del<void>(`${clipPath(id)}${now ? '?now=1' : ''}`),
   /** Only from the cloud: the computers that have it keep it. */
   removeFromCloud: (id: string) => del<void>(`${clipPath(id)}?from=cloud`),
+  /** The account's cloud change count, once it moves past `since` (the
+   *  server answers as soon as it does, or after 50 s with nothing; at once
+   *  with none). */
+  changes: async (since: number | null, signal: AbortSignal): Promise<number> => {
+    const res = await fetch(`/api/cloud/changes${since === null ? '' : `?since=${since}`}`, { credentials: 'same-origin', signal })
+    if (!res.ok) throw new ApiError(res.status, 'changes')
+    return ((await res.json()) as { version: number }).version
+  },
   restore: (id: string) => post<void>(`${clipPath(id)}/restore`),
   share: (id: string) => post<{ id: string; url: string }>(`${clipPath(id)}/link`),
   unshare: (id: string) => del<void>(`${clipPath(id)}/link`),

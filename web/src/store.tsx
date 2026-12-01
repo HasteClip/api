@@ -110,11 +110,57 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     })()
   }, [reloadAccount, loadClips])
 
-  // Fresh again when the tab comes back, and every few seconds while a
-  // clip's still on its way up.
+  // Word of changes as they happen, wherever they're made (the app, another
+  // computer, another tab), while the page is in front: the clips come again
+  // only when something changed. The server holds the question until then
+  // (or 50 s); hidden, the page lets go of it, and asks again when it's back.
+  const live = useRef(false)
+  useEffect(() => {
+    let stopped = false
+    let since: number | null = null
+    let asking: AbortController | null = null
+    let pause = 2000
+    const hidden = () => document.visibilityState !== 'visible'
+    const letGo = () => {
+      if (hidden()) asking?.abort()
+    }
+    const run = async () => {
+      while (!stopped) {
+        if (hidden()) {
+          await new Promise((r) => setTimeout(r, 1000))
+          continue
+        }
+        asking = new AbortController()
+        try {
+          const v = await cloud.changes(since, asking.signal)
+          if (since !== null && v !== since) void loadClips()
+          since = v
+          live.current = true
+          pause = 2000
+        } catch (e) {
+          if (stopped || asking.signal.aborted) continue
+          live.current = false
+          // An older server, or signed out: as before (below).
+          if (e instanceof ApiError && (e.status === 404 || e.status === 401)) return
+          await new Promise((r) => setTimeout(r, pause))
+          pause = Math.min(pause * 2, 60_000)
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', letGo)
+    void run()
+    return () => {
+      stopped = true
+      asking?.abort()
+      document.removeEventListener('visibilitychange', letGo)
+    }
+  }, [loadClips])
+
+  // Without that word: fresh again when the tab comes back, and every few
+  // seconds while a clip's still on its way up.
   useEffect(() => {
     const back = () => {
-      if (document.visibilityState === 'visible' && Date.now() - looked.current > LOOK_EVERY) void loadClips()
+      if (!live.current && document.visibilityState === 'visible' && Date.now() - looked.current > LOOK_EVERY) void loadClips()
     }
     document.addEventListener('visibilitychange', back)
     return () => document.removeEventListener('visibilitychange', back)
@@ -122,7 +168,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const uploading = clips?.some((c) => c.state !== 'ready' && !c.deleted_at)
   useEffect(() => {
     if (!uploading) return
-    const t = window.setInterval(() => void loadClips(), 5000)
+    const t = window.setInterval(() => {
+      if (!live.current) void loadClips()
+    }, 5000)
     return () => window.clearInterval(t)
   }, [uploading, loadClips])
 
