@@ -34,6 +34,7 @@ function clip(over: Partial<CloudClip> & { file?: string; folder?: string | null
     replaced: [],
     has_web: false,
     has_thumb: true,
+    has_wave: false,
     deleted_at: null,
     link: null,
     link_views: null,

@@ -270,14 +270,40 @@
   background: var(--warn);
   color: rgb(42 30 6);
 }
+.timeline.with-sound {
+  height: 148px; /* the sound (48) under the filmstrip, 4 between */
+}
+.lane-area {
+  cursor: pointer;
+  touch-action: none;
+}
 .lanes {
   position: relative;
   height: 56px;
   border-radius: 5px;
   background: var(--raise2);
   overflow: hidden;
-  cursor: pointer;
-  touch-action: none;
+}
+.sound {
+  position: relative;
+  height: 48px;
+  margin-top: 4px;
+  border-radius: 5px;
+  background: var(--raise);
+  overflow: hidden;
+}
+.wave {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.no-sound {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text3);
+  font-size: 12px;
 }
 .strip {
   display: block;
@@ -302,6 +328,9 @@
   height: 62px;
   pointer-events: none;
   will-change: transform;
+}
+.with-sound .playhead {
+  height: 114px; /* through the sound too */
 }
 .playhead::before {
   content: '';

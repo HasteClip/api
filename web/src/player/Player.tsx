@@ -38,6 +38,7 @@ import { Dialog } from '../ui/Dialog'
 import { Menu, spotUnder, useMenu, type MenuEntry } from '../ui/Menu'
 import { useToast } from '../ui/Toast'
 import { Timeline } from './Timeline'
+import { parseWave, type Wave } from './wave'
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
 const SOUND = 'hasteclip:player-sound'
@@ -120,6 +121,8 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
   const menu = useMenu()
   const [entries, setEntries] = useState<MenuEntry[]>([])
   const resume = useRef<{ at: number; play: boolean } | null>(null)
+  // Its sound, as the app summarised it, for the timeline.
+  const [wave, setWave] = useState<Wave | null>(null)
   const held = useRef(false)
   const deleted = !isLive(clip)
   const title = titleOf(clip)
@@ -143,6 +146,21 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     (c: CloudClip) => navigate(`/clips/${encodeURIComponent(c.id)}${query({ in: from.kind === 'all' ? null : filterPath(from) })}`, { replace: true }),
     [from],
   )
+
+  useEffect(() => {
+    setWave(null)
+    if (!clip.has_wave) return
+    let live = true
+    fetch(clipUrl(clip.id, 'wave'), { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((b) => {
+        if (live && b) setWave(parseWave(b))
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [clip.id, clip.has_wave])
 
   // The time, smoothly while it plays.
   useEffect(() => {
@@ -560,6 +578,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
           pins={pins}
           src={clipUrl(clip.id, 'video')}
           aspect={clip.width > 0 && clip.height > 0 ? clip.width / clip.height : 16 / 9}
+          wave={wave}
           onSeek={seek}
           onScrub={(holding) => {
             const v = video.current

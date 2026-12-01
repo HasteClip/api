@@ -11,6 +11,7 @@ import { timecode } from '../format'
 import type { Pin } from '../library/model'
 import { Tip } from '../ui/Tip'
 import { filmstrip } from './filmstrip'
+import { drawWave, type Wave } from './wave'
 
 /** The ruler's and the filmstrip's heights, as the app's. */
 const RULER_H = 26
@@ -56,14 +57,18 @@ type Props = {
   /** The video the filmstrip's pictures come from, and its shape. */
   src: string
   aspect: number
+  /** Its sound, drawn under the filmstrip (none: no lane). */
+  wave: Wave | null
   onSeek: (t: number) => void
   onScrub: (holding: boolean) => void
   onPinMenu: (pin: Pin, at: { x: number; y: number }) => void
 }
 
-export function Timeline({ length, time, pins, src, aspect, onSeek, onScrub, onPinMenu }: Props) {
+export function Timeline({ length, time, pins, src, aspect, wave, onSeek, onScrub, onPinMenu }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const strip = useRef<HTMLCanvasElement>(null)
+  const sound = useRef<HTMLCanvasElement>(null)
+  const dark = useDark()
   const [width, setWidth] = useState(0)
   const [hover, setHover] = useState<number | null>(null)
   const dragging = useRef(false)
@@ -142,6 +147,15 @@ export function Timeline({ length, time, pins, src, aspect, onSeek, onScrub, onP
     })
   }, [pics, width, count])
 
+  // The sound, as the app draws it, in its colour for the theme.
+  useEffect(() => {
+    const c = sound.current
+    if (!c || !width || !wave || wave === 'silent') return
+    c.width = Math.round(width * devicePixelRatio)
+    c.height = Math.round(48 * devicePixelRatio)
+    drawWave(c, wave, getComputedStyle(c).getPropertyValue('--wave').trim() || '#aab6d6')
+  }, [wave, width, dark])
+
   const x = (t: number) => (length > 0 ? (t / length) * width : 0)
 
   // The ruler: a time every so often (at least 70 px apart), each just right
@@ -199,7 +213,7 @@ export function Timeline({ length, time, pins, src, aspect, onSeek, onScrub, onP
   }
 
   return (
-    <div className="timeline" ref={box}>
+    <div className={wave ? 'timeline with-sound' : 'timeline'} ref={box}>
       <div className="ruler">
         {marks.minors.map((m) => (
           <span key={`m${m}`} className="tick minor" style={{ left: m }} />
@@ -232,7 +246,7 @@ export function Timeline({ length, time, pins, src, aspect, onSeek, onScrub, onP
         ))}
       </div>
       <div
-        className="lanes"
+        className="lane-area"
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
@@ -246,13 +260,34 @@ export function Timeline({ length, time, pins, src, aspect, onSeek, onScrub, onP
         aria-valuetext={timecode(time)}
         tabIndex={-1}
       >
-        <canvas className="strip" ref={strip} />
-        <span className="unplayed" style={{ left: x(time) }} />
+        <div className="lanes">
+          <canvas className="strip" ref={strip} />
+          <span className="unplayed" style={{ left: x(time) }} />
+        </div>
+        {wave && (
+          <div className="sound">
+            {wave === 'silent' ? <span className="no-sound">No sound</span> : <canvas className="wave" ref={sound} />}
+            <span className="unplayed" style={{ left: x(time) }} />
+          </div>
+        )}
       </div>
       <Playhead x={x(time)} />
       {hover !== null && width > 0 && <Preview t={hover} x={x(hover)} width={width} aspect={aspect} pic={nearest(pics, count, length, hover)} />}
     </div>
   )
+}
+
+/** Whether the page is dark now (the sound's colour follows it). */
+function useDark() {
+  const q = '(prefers-color-scheme: dark)'
+  const [dark, setDark] = useState(() => window.matchMedia(q).matches)
+  useEffect(() => {
+    const m = window.matchMedia(q)
+    const on = () => setDark(m.matches)
+    m.addEventListener('change', on)
+    return () => m.removeEventListener('change', on)
+  }, [])
+  return dark
 }
 
 /** The picture nearest `t` there is so far. */

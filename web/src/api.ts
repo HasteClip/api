@@ -153,6 +153,8 @@ export type CloudClip = {
   /** A smaller copy for watching: the clip itself is "Original quality". */
   has_web: boolean
   has_thumb: boolean
+  /** It has a waveform for the player (`…/wave`). */
+  has_wave: boolean
   /** In Recently deleted since then. */
   deleted_at: string | null
   link: string | null
@@ -171,7 +173,7 @@ export type ClipChange = {
 
 const clipPath = (id: string) => `/api/cloud/clips/${encodeURIComponent(id)}`
 
-export const clipUrl = (id: string, what: 'thumb' | 'video' | 'download', opts: { original?: boolean; recording?: boolean } = {}) =>
+export const clipUrl = (id: string, what: 'thumb' | 'video' | 'download' | 'wave', opts: { original?: boolean; recording?: boolean } = {}) =>
   `${clipPath(id)}/${what}${opts.original ? '?original=1' : opts.recording ? '?recording=1' : ''}`
 
 export const cloud = {
