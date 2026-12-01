@@ -334,10 +334,33 @@ mod tests {
 
     #[test]
     fn one_site_keeps_shared_clips_and_the_api_theirs() {
-        for p in ["/aB3xY9k2Qp", "/aB3xY9k2Qp.mp4", "/aB3xY9k2Qp.jpg", "/aB3xY9k2Qp/report", "/v1/cloud/clips", "/healthz", "/stats.json"] {
+        for p in [
+            "/aB3xY9k2Qp",
+            "/aB3xY9k2Qp.mp4",
+            "/aB3xY9k2Qp.jpg",
+            "/aB3xY9k2Qp/report",
+            "/v1/cloud/clips",
+            "/healthz",
+            "/stats.json",
+        ] {
             assert!(shared_path(p), "{p} is the share pages' or the API's");
         }
-        for p in ["/", "/account", "/plans", "/login", "/login/code", "/clips/aB3xY9k2Qp", "/collections/x", "/api/cloud", "/static/glyph.svg", "/authorize", "/aB3xY9k2Qp.mp4/report", "/aB3xY9k2Q", "/deleted", "/assets/index.js"] {
+        for p in [
+            "/",
+            "/account",
+            "/plans",
+            "/login",
+            "/login/code",
+            "/clips/aB3xY9k2Qp",
+            "/collections/x",
+            "/api/cloud",
+            "/static/glyph.svg",
+            "/authorize",
+            "/aB3xY9k2Qp.mp4/report",
+            "/aB3xY9k2Q",
+            "/deleted",
+            "/assets/index.js",
+        ] {
             assert!(!shared_path(p), "{p} is the web app's");
         }
     }
