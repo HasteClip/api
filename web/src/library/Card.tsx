@@ -3,14 +3,12 @@
 // circle and Share on hover, and below it the title, the game and the size.
 
 import { CheckCircle, Circle, Export, LinkSimple, Scissors, CloudArrowUp } from '@phosphor-icons/react'
-import { memo, type DragEvent, type MouseEvent } from 'react'
+import { memo, type MouseEvent } from 'react'
 import { clipUrl, type CloudClip } from '../api'
 import { clipSize, date, length, savedAt } from '../format'
+import { pressOnClip } from './drag'
 import { GameIcon } from './GameIcon'
 import { isEdited, folderOf, titleOf } from './model'
-
-/** What's carried when cards are dragged (their ids, a line each). */
-export const DRAG_TYPE = 'application/x-hasteclip-clips'
 
 type Props = {
   clip: CloudClip
@@ -33,14 +31,6 @@ export const Card = memo(function Card({ clip, href, selected, selecting, goesOn
   const folder = folderOf(clip)
   const game = folder ?? 'Other'
 
-  const drag = (e: DragEvent) => {
-    const ids = dragIds()
-    e.dataTransfer.setData(DRAG_TYPE, ids.join('\n'))
-    e.dataTransfer.effectAllowed = 'copyMove'
-    const pic = (e.currentTarget as HTMLElement).querySelector('.card-pic img, img')
-    if (pic) e.dataTransfer.setDragImage(pic, 64, 36)
-  }
-
   return (
     <div
       className={['card', selected && 'selected', selecting && 'selecting', uploading && 'uploading'].filter(Boolean).join(' ')}
@@ -50,8 +40,8 @@ export const Card = memo(function Card({ clip, href, selected, selecting, goesOn
         className="card-pic"
         href={href}
         onClick={onOpen}
-        draggable={!uploading && !goesOn}
-        onDragStart={drag}
+        draggable={false}
+        onPointerDown={uploading || goesOn ? undefined : (e) => pressOnClip(e, clip, dragIds)}
         aria-label={title}
         tabIndex={0}
       >

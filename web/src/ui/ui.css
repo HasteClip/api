@@ -41,11 +41,11 @@
   color: var(--text);
 }
 .btn.danger {
-  background: var(--danger);
+  background: var(--danger-fill);
   color: #fff;
 }
 .btn.danger:hover {
-  background: color-mix(in srgb, var(--danger) 88%, #000);
+  background: color-mix(in srgb, var(--danger-fill) 88%, #fff);
 }
 .btn.small {
   height: 26px;
@@ -108,6 +108,8 @@
   background: var(--control-h);
 }
 .input:focus {
+  /* Its ring is the focus: not the page's outline as well. */
+  outline: none;
   box-shadow: inset 0 0 0 1.5px var(--text2);
   background: var(--control);
 }

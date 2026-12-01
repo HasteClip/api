@@ -24,6 +24,9 @@
   --live: #12a467;
   --warn: #b07615;
   --danger: #d23b3b;
+  /* A filled destructive button: the app's recording red, stronger than the
+     text red (`danger_button`, Kind::Stop). */
+  --danger-fill: #e0362f;
   --stage: #0a0a0b;
   --pop: #ffffff;
   --wave: #56607a;
@@ -66,6 +69,7 @@
     --live: #3dd68c;
     --warn: #f2b544;
     --danger: #ff6b6b;
+    --danger-fill: #ff5050;
     --pop: #222328;
     --wave: #aab6d6;
     --sb-sel: rgb(0 0 0 / 0.12);

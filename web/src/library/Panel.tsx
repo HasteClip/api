@@ -1,14 +1,16 @@
 // The library's panel, as the app's (`library_view.rs`): "Clips" and the
 // search, then on a glass card: All clips, Shared, Recently deleted, the
 // game folders and the collections, each with its count. Clips dragged onto
-// a folder move there; onto a collection, they're added to it.
+// a folder move there; onto a collection, they're added to it (`drag.ts`:
+// each row that takes them says so with `data-drop`). The card's glass is
+// the clips beside it, blurred (`Glass.tsx`), seen through it.
 
-import { FolderSimple, FolderSimplePlus, LinkSimple, MagnifyingGlass, Plus, SquaresFour, Trash, X } from '@phosphor-icons/react'
-import { forwardRef, useState, type DragEvent, type ReactNode } from 'react'
+import { FolderSimple, LinkSimple, MagnifyingGlass, Plus, SquaresFour, Trash, X } from '@phosphor-icons/react'
+import { forwardRef, useSyncExternalStore, type ReactNode } from 'react'
 import { clipUrl, type CloudClip, type Storage } from '../api'
 import { bytes, storage as storageText } from '../format'
 import { Link } from '../router'
-import { DRAG_TYPE } from './Card'
+import { dropKey, dropTargetNow, subscribeDrag, type DropOn } from './drag'
 import { GameIcon } from './GameIcon'
 import { filterPath, folderOf, inFilter, isLive, type Collection, type Collections, type Filter } from './model'
 
@@ -21,37 +23,24 @@ type RowProps = {
   label: string
   count?: number
   search: string
-  onDrop?: (ids: string[]) => void
+  /** Clips dragged here go there, and whether they're over it now. */
+  drop?: DropOn
+  over?: boolean
   /** Its own menu (a right-click), if it has one. */
   onMenu?: (at: { x: number; y: number }) => void
 }
 
-function Row({ to, current, icon, label, count, search, onDrop, onMenu }: RowProps) {
-  const [over, setOver] = useState(false)
-  const accepts = (e: DragEvent) => onDrop && e.dataTransfer.types.includes(DRAG_TYPE)
+function Row({ to, current, icon, label, count, search, drop, over, onMenu }: RowProps) {
   return (
     <Link
       href={filterPath(to) + (search ? `?q=${encodeURIComponent(search)}` : '')}
       className={['panel-row', same(to, current) && 'on', over && 'drop'].filter(Boolean).join(' ')}
       aria-current={same(to, current) ? 'page' : undefined}
+      data-drop={drop ? dropKey(drop) : undefined}
       onContextMenu={(e) => {
         if (!onMenu) return
         e.preventDefault()
         onMenu({ x: e.clientX, y: e.clientY })
-      }}
-      onDragOver={(e) => {
-        if (!accepts(e)) return
-        e.preventDefault()
-        e.dataTransfer.dropEffect = to.kind === 'collection' ? 'copy' : 'move'
-        setOver(true)
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        setOver(false)
-        if (!accepts(e)) return
-        e.preventDefault()
-        const ids = e.dataTransfer.getData(DRAG_TYPE).split('\n').filter(Boolean)
-        if (ids.length) onDrop?.(ids)
       }}
     >
       <span className="panel-icon">{icon}</span>
@@ -69,14 +58,12 @@ type Props = {
   search: string
   onSearch: (q: string) => void
   storage: Storage | null | undefined
-  onMove: (ids: string[], folder: string | null) => void
-  onCollect: (ids: string[], id: string) => void
-  onNewCollection: (ids: string[]) => void
+  onNewCollection: () => void
   onCollectionMenu: (c: Collection, at: { x: number; y: number }) => void
 }
 
 export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
-  { clips, current, folders, collections, search, onSearch, storage, onMove, onCollect, onNewCollection, onCollectionMenu },
+  { clips, current, folders, collections, search, onSearch, storage, onNewCollection, onCollectionMenu },
   searchRef,
 ) {
   const live = clips.filter(isLive)
@@ -85,9 +72,9 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
   const deleted = n({ kind: 'deleted' })
   const loose = live.filter((c) => folderOf(c) === null).length
   const cover = (id: string) => live.find((c) => c.has_thumb && inFilter(c, { kind: 'collection', id }, collections))
-  // The glass: the newest clips' pictures, blurred, behind the card.
-  const glow = live.filter((c) => c.has_thumb).slice(0, 3)
-  const [newOver, setNewOver] = useState(false)
+  // Where clips being dragged would go now (the row that says so).
+  const dropOn = useSyncExternalStore(subscribeDrag, dropTargetNow)
+  const target = (on: DropOn) => ({ drop: on, over: dropOn === dropKey(on) })
 
   return (
     <aside className="panel">
@@ -120,11 +107,6 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
         </label>
       </div>
       <div className="glass">
-        <div className="glass-light" aria-hidden>
-          {glow.map((c, i) => (
-            <img key={c.id} src={clipUrl(c.id, 'thumb')} alt="" style={{ top: `${i * 30}%` }} />
-          ))}
-        </div>
         <nav className="glass-rows" aria-label="Your clips">
           <Row to={{ kind: 'all' }} current={current} icon={<SquaresFour size={18} weight="fill" />} label="All clips" count={live.length} search={search} />
           {shared > 0 && <Row to={{ kind: 'shared' }} current={current} icon={<LinkSimple size={18} />} label="Shared" count={shared} search={search} />}
@@ -141,7 +123,7 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
               label={name}
               count={n({ kind: 'folder', name })}
               search={search}
-              onDrop={(ids) => onMove(ids, name)}
+              {...target({ kind: 'folder', name })}
             />
           ))}
           {folders.length > 0 && loose > 0 && (
@@ -152,7 +134,7 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
               label="Other"
               count={loose}
               search={search}
-              onDrop={(ids) => onMove(ids, null)}
+              {...target({ kind: 'other' })}
             />
           )}
           <p className="panel-group">Collections</p>
@@ -167,31 +149,20 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
                 label={col.name}
                 count={n({ kind: 'collection', id: col.id })}
                 search={search}
-                onDrop={(ids) => onCollect(ids, col.id)}
+                {...target({ kind: 'collection', id: col.id })}
                 onMenu={(at) => onCollectionMenu(col, at)}
               />
             )
           })}
           <button
             type="button"
-            className={newOver ? 'panel-row new drop' : 'panel-row new'}
-            onClick={() => onNewCollection([])}
-            onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes(DRAG_TYPE)) return
-              e.preventDefault()
-              setNewOver(true)
-            }}
-            onDragLeave={() => setNewOver(false)}
-            onDrop={(e) => {
-              setNewOver(false)
-              const ids = e.dataTransfer.getData(DRAG_TYPE).split('\n').filter(Boolean)
-              if (ids.length) {
-                e.preventDefault()
-                onNewCollection(ids)
-              }
-            }}
+            className={dropOn === 'new' ? 'panel-row new drop' : 'panel-row new'}
+            onClick={onNewCollection}
+            data-drop={dropKey({ kind: 'new' })}
           >
-            <span className="panel-icon">{newOver ? <FolderSimplePlus size={18} /> : <Plus size={16} />}</span>
+            <span className="panel-icon">
+              <Plus size={16} />
+            </span>
             <span className="panel-label">New collection</span>
           </button>
           {collections.list.length === 0 && <p className="panel-hint">Keep your best clips together, like “Ace clutches”. Drag clips here.</p>}

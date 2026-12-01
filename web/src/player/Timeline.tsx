@@ -9,6 +9,7 @@ import { BookmarkSimple, CrosshairSimple } from '@phosphor-icons/react'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { timecode } from '../format'
 import type { Pin } from '../library/model'
+import { useDark } from '../ui/dark'
 import { Tip } from '../ui/Tip'
 import { filmstrip } from './filmstrip'
 import { drawWave, type Wave } from './wave'
@@ -275,19 +276,6 @@ export function Timeline({ length, time, pins, src, aspect, wave, onSeek, onScru
       {hover !== null && width > 0 && <Preview t={hover} x={x(hover)} width={width} aspect={aspect} pic={nearest(pics, count, length, hover)} />}
     </div>
   )
-}
-
-/** Whether the page is dark now (the sound's colour follows it). */
-function useDark() {
-  const q = '(prefers-color-scheme: dark)'
-  const [dark, setDark] = useState(() => window.matchMedia(q).matches)
-  useEffect(() => {
-    const m = window.matchMedia(q)
-    const on = () => setDark(m.matches)
-    m.addEventListener('change', on)
-    return () => m.removeEventListener('change', on)
-  }, [])
-  return dark
 }
 
 /** The picture nearest `t` there is so far. */

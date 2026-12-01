@@ -34,9 +34,11 @@ import { filterOf, filterPath, inFilter, isEdited, isLive, newestVersion, pinsOf
 import { navigate, query, useLocation } from '../router'
 import { useStore } from '../store'
 import { Button } from '../ui/Button'
+import { useDark } from '../ui/dark'
 import { Dialog } from '../ui/Dialog'
 import { Menu, spotUnder, useMenu, type MenuEntry } from '../ui/Menu'
 import { useToast } from '../ui/Toast'
+import { StageLight } from './StageLight'
 import { Timeline } from './Timeline'
 import { parseWave, type Wave } from './wave'
 
@@ -115,6 +117,8 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
   const [speed, setSpeed] = useState(lastSpeed)
   const [original, setOriginal] = useState(false)
   const [full, setFull] = useState(false)
+  // The stage is kept darker in the dark palette (and fullscreen is dark).
+  const dark = useDark()
   const [idle, setIdle] = useState(false)
   const [flash, setFlash] = useState<{ play: boolean; n: number } | null>(null)
   const [keysOpen, setKeysOpen] = useState(false)
@@ -478,7 +482,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
       </header>
 
       <div className="stage" onClick={toggle} onDoubleClick={toggleFull} onWheel={onWheel}>
-        {clip.has_thumb && <img className="stage-glow" src={clipUrl(clip.id, 'thumb')} alt="" />}
+        <StageLight video={video} src={src} poster={clip.has_thumb ? clipUrl(clip.id, 'thumb') : null} dark={dark || full} />
         <video
           ref={video}
           key={src}

@@ -28,11 +28,16 @@ import { Button, ButtonLink } from '../ui/Button'
 import { Menu, spotUnder, useMenu, type MenuEntry } from '../ui/Menu'
 import { useClipActions } from './actions'
 import { Card } from './Card'
+import { setDropRules } from './drag'
+import { DragGhost } from './DragGhost'
 import { GameIcon } from './GameIcon'
+import { Glass } from './Glass'
 import {
   byDay,
+  collectionsOf,
   filterName,
   filterPath,
+  folderOf,
   groupsByDay,
   inFilter,
   isLive,
@@ -99,6 +104,7 @@ export function Library({ filter }: { filter: Filter }) {
   const menu = useMenu()
   const [menuEntries, setMenuEntries] = useState<MenuEntry[]>([])
   const scroller = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const cols = useColumns(gridRef)
@@ -182,6 +188,35 @@ export function Library({ filter }: { filter: Filter }) {
   }
 
   const dragIds = (clip: CloudClip) => () => (selected.has(clip.id) ? [...selected] : [clip.id])
+
+  // Clips dragged onto the panel, as the app has it: a folder moves them
+  // there, a collection takes them in, New collection makes one with them;
+  // not where they all are already.
+  useEffect(() => {
+    setDropRules({
+      label: (ids, on) => {
+        const picked = (clips ?? []).filter((c) => ids.includes(c.id))
+        switch (on.kind) {
+          case 'folder':
+            return picked.every((c) => folderOf(c) === on.name) ? null : `Move to ${on.name}`
+          case 'other':
+            return picked.every((c) => folderOf(c) === null) ? null : 'Move to Other'
+          case 'collection': {
+            const col = collections.byId.get(on.id)
+            return !col || picked.every((c) => collectionsOf(c, collections).includes(on.id)) ? null : `Add to ${col.name}`
+          }
+          case 'new':
+            return 'New collection with it'
+        }
+      },
+      drop: (ids, on) => {
+        if (on.kind === 'folder') void actions.moveTo(ids, on.name)
+        else if (on.kind === 'other') void actions.moveTo(ids, null)
+        else if (on.kind === 'collection') void actions.putIn(ids, on.id, true)
+        else actions.newCollection(ids)
+      },
+    })
+  }, [clips, collections, actions])
 
   // The app's keys.
   useEffect(() => {
@@ -397,9 +432,7 @@ export function Library({ filter }: { filter: Filter }) {
             search={q}
             onSearch={setQuery}
             storage={store.storage}
-            onMove={(ids, f) => void actions.moveTo(ids, f)}
-            onCollect={(ids, id) => void actions.putIn(ids, id, true)}
-            onNewCollection={(ids) => actions.newCollection(ids)}
+            onNewCollection={() => actions.newCollection([])}
             onCollectionMenu={(c, at) => showMenu(actions.menuForCollection(c), at)}
           />
         )}
@@ -407,9 +440,12 @@ export function Library({ filter }: { filter: Filter }) {
           className="lib-page"
           ref={scroller}
           onClick={(e) => {
-            if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('grid')) setSelected(new Set())
+            const on = e.target as HTMLElement
+            if (on === e.currentTarget || on.classList.contains('grid') || on.classList.contains('lib-content')) setSelected(new Set())
           }}
         >
+          <div className="lib-content" ref={content}>
+          {!narrow && clips && <Glass scroller={scroller} content={content} layout={`${viewKey}|${q}|${sort}|${cols}|${[...folded].join(',')}|${shown.map((c) => c.id + (c.has_thumb ? '' : '-')).join(',')}`} />}
           <header className="lib-head">
             {narrow ? (
               <Button kind="ghost" className="lib-title-btn" onClick={(e) => showMenu(narrowMenu(), spotUnder(e.currentTarget))}>
@@ -520,8 +556,10 @@ export function Library({ filter }: { filter: Filter }) {
             </div>
           )}
           {selectionBar}
+          </div>
         </div>
       </div>
+      <DragGhost />
       {menu.at && <Menu at={menu.at} entries={menuEntries} onClose={menu.close} />}
       {actions.element}
     </AppShell>
