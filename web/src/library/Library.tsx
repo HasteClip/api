@@ -105,9 +105,10 @@ export function Library({ filter }: { filter: Filter }) {
   const [menuEntries, setMenuEntries] = useState<MenuEntry[]>([])
   const scroller = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  const gridRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const cols = useColumns(gridRef)
+  // Worked out from the page's content (always there), not the grid itself:
+  // that's a new element each time it's shown afresh (loaded, sorted, searched).
+  const cols = useColumns(content)
   const actions = useClipActions({
     filter,
     selecting: selected.size > 0,
@@ -448,9 +449,8 @@ export function Library({ filter }: { filter: Filter }) {
           {!narrow && clips && <Glass scroller={scroller} content={content} layout={`${viewKey}|${q}|${sort}|${cols}|${[...folded].join(',')}|${shown.map((c) => c.id + (c.has_thumb ? '' : '-')).join(',')}`} />}
           <header className="lib-head">
             {narrow ? (
-              <Button kind="ghost" className="lib-title-btn" onClick={(e) => showMenu(narrowMenu(), spotUnder(e.currentTarget))}>
+              <Button kind="ghost" className="lib-title-btn" trail={<CaretDown size={14} />} onClick={(e) => showMenu(narrowMenu(), spotUnder(e.currentTarget))}>
                 {title}
-                <CaretDown size={14} weight="bold" />
               </Button>
             ) : (
               <h2
@@ -519,7 +519,7 @@ export function Library({ filter }: { filter: Filter }) {
           )}
           {store.error && <p className="error lib-intro">{store.error}</p>}
           {clips === undefined ? (
-            <div className="grid" ref={gridRef} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+            <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
               {Array.from({ length: cols * 2 }, (_, i) => (
                 <div key={i} className="card ghost-card">
                   <span className="card-pic" />
@@ -531,7 +531,7 @@ export function Library({ filter }: { filter: Filter }) {
           ) : shown.length === 0 ? (
             <Empty filter={filter} title={title} q={q} hasAny={(clips ?? []).some(isLive)} onClear={() => setQuery('')} />
           ) : days ? (
-            <div ref={gridRef}>
+            <div>
               {days.map((d, i) => {
                 const isFolded = folded.has(d.key)
                 return (
@@ -551,7 +551,7 @@ export function Library({ filter }: { filter: Filter }) {
               })}
             </div>
           ) : (
-            <div className="grid flat" ref={gridRef} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+            <div className="grid flat" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
               {shown.map(cardFor)}
             </div>
           )}

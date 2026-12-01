@@ -47,6 +47,16 @@
 .btn.danger:hover {
   background: color-mix(in srgb, var(--danger-fill) 88%, #fff);
 }
+/* A menu's ∨ after the words: 7 px on, quieter, as the app draws a trail. */
+.btn.trailed {
+  padding-right: 8px;
+}
+.btn-trail {
+  display: inline-flex;
+  margin-left: 1px;
+  opacity: 0.75;
+  transform: translateY(0.5px);
+}
 .btn.small {
   height: 26px;
   padding: 0 10px;
