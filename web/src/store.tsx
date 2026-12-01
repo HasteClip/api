@@ -228,12 +228,31 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       reload: loadClips,
       reloadAccount,
       change: async (ids, c) => {
-        const wanted = new Map((clips ?? []).filter((x) => ids.includes(x.id)).map((x) => [x.id, c(x)]))
-        await optimistic(
-          ids,
-          (x) => ({ ...x, meta: changed(x.meta, wanted.get(x.id) ?? {}) }),
-          (id) => cloud.change(id, wanted.get(id) ?? {}),
-        )
+        const mine = (clips ?? []).filter((x) => ids.includes(x.id))
+        const wanted = new Map(mine.map((x) => [x.id, c(x)]))
+        const from = new Map(mine.map((x) => [x.id, x.meta_version]))
+        let again = false
+        // Made from the details as this page has them; saved elsewhere since
+        // (the app, another computer), it's made again on the latest, so
+        // neither change is lost.
+        const send = async (id: string) => {
+          let change = wanted.get(id) ?? {}
+          let version = from.get(id)
+          for (let tries = 0; ; tries++) {
+            try {
+              return await cloud.change(id, { ...change, version })
+            } catch (e) {
+              const latest = e instanceof ApiError && e.status === 409 && tries < 3 ? (await cloud.list()).find((x) => x.id === id) : undefined
+              if (!latest) throw e
+              change = c(latest)
+              version = latest.meta_version
+              again = true
+            }
+          }
+        }
+        await optimistic(ids, (x) => ({ ...x, meta: changed(x.meta, wanted.get(x.id) ?? {}) }), send)
+        // Merged with a change made elsewhere: as the server has it now.
+        if (again) void loadClips()
       },
       remove: (ids) => optimistic(ids, (x) => ({ ...x, deleted_at: new Date().toISOString(), deleted_everywhere: true }), (id) => cloud.remove(id)),
       removeFromCloud: (ids) => optimistic(ids, (x) => ({ ...x, deleted_at: new Date().toISOString(), deleted_everywhere: false }), (id) => cloud.removeFromCloud(id)),

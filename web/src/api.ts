@@ -165,6 +165,8 @@ export type CloudClip = {
   deleted_everywhere: boolean
   /** The account's computers that have it, as it is in the cloud, by name. */
   held_on: string[]
+  /** Its details' version (see `ClipChange.version`). */
+  meta_version: number
   link: string | null
   link_views: number | null
   meta: Meta | null
@@ -181,6 +183,10 @@ export type ClipChange = {
   folder?: string
   collections?: string[]
   markers?: number[]
+  /** The version of its details this was made from (`meta_version`):
+   *  changed elsewhere since, the server says 409, and it's made again on
+   *  the latest. */
+  version?: number
 }
 
 const clipPath = (id: string) => `/api/cloud/clips/${encodeURIComponent(id)}`

@@ -44,6 +44,7 @@ function clip(over: Partial<CloudClip> & { file?: string; folder?: string | null
     deleted_at: null,
     deleted_everywhere: true,
     held_on: [],
+    meta_version: 0,
     link: null,
     link_views: null,
     meta: { file: file ?? 'clip_2026-11-30_14-51-01.mp4', folder: folder === undefined ? 'CS2' : folder, collections: collections ?? [] },
