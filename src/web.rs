@@ -964,6 +964,19 @@ pub async fn cloud_link(State(app): State<Arc<App>>, headers: HeaderMap, Path(id
     }
 }
 
+/// The account's cloud change count, once it moves past `?since` (see
+/// `changes.rs`): the web app keeps one of these waiting while it's open.
+pub async fn cloud_changes(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<crate::changes::Since>) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::changes::wait_for(&app.db, &app.changes, account.id, q.since(), crate::changes::WAIT).await {
+        Ok(version) => ([(header::CACHE_CONTROL, "no-store")], Json(crate::changes::Version { version })).into_response(),
+        Err(e) => crate::api::ApiError::from(e).into_response(),
+    }
+}
+
 /// Into Recently deleted (everywhere, or `?from=cloud` only from the cloud),
 /// or `?now=1` gone for good.
 pub async fn cloud_delete(

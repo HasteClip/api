@@ -193,7 +193,9 @@ pub async fn set_deleted(db: &PgPool, id: &str, deleted: bool, everywhere: bool)
 /// clips), in place of what it said before.
 pub async fn set_held(db: &PgPool, account_id: i64, session: i64, ids: &[String]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("delete from cloud_held where session_id = $1").bind(session).execute(&mut *tx).await?;
+    // Only what changed: each change is word to the account's other
+    // computers and the web (see `changes.rs`).
+    sqlx::query("delete from cloud_held where session_id = $1 and not (clip_id = any($2))").bind(session).bind(ids).execute(&mut *tx).await?;
     sqlx::query(
         "insert into cloud_held (session_id, clip_id) select $1, id from cloud_clips \
          where account_id = $2 and id = any($3) on conflict do nothing",
@@ -458,6 +460,42 @@ mod tests {
         // Gone for good: no computer has it any more.
         remove(&db, "c2").await.unwrap();
         assert!(!is_held(&db, a, "c2", 30).await.unwrap());
+    }
+
+    #[sqlx::test]
+    async fn what_moves_the_change_count(db: PgPool) {
+        let a = with_plan(&db).await;
+        let none = Default::default();
+        let count = || accounts::cloud_version(&db, a);
+        let v0 = count().await.unwrap();
+        add(&db, &clip("c1", a, &none)).await.unwrap();
+        let v1 = count().await.unwrap();
+        assert!(v1 > v0, "a clip on its way up");
+        mark_ready(&db, "c1").await.unwrap();
+        let v2 = count().await.unwrap();
+        assert!(v2 > v1, "and up");
+        set_meta(&db, "c1", b"renamed").await.unwrap();
+        let v3 = count().await.unwrap();
+        assert!(v3 > v2, "its details");
+        set_wave(&db, "c1", b"wave").await.unwrap();
+        assert_eq!(count().await.unwrap(), v3, "not its waveform: nobody sees that change");
+        set_deleted(&db, "c1", true, false).await.unwrap();
+        let v4 = count().await.unwrap();
+        assert!(v4 > v3, "into Recently deleted");
+        // Computers' clips: only what changed counts.
+        let mac = accounts::add_session(&db, a, b"t1", "app", "Ana's Mac", None).await.unwrap();
+        set_held(&db, a, mac, &["c1".into()]).await.unwrap();
+        let v5 = count().await.unwrap();
+        assert!(v5 > v4, "a computer has it now");
+        set_held(&db, a, mac, &["c1".into()]).await.unwrap();
+        assert_eq!(count().await.unwrap(), v5, "said again, the same: nothing changed");
+        remove(&db, "c1").await.unwrap();
+        assert!(count().await.unwrap() > v5, "gone for good");
+        // An account deleted with all its clips, collections and computers.
+        add(&db, &clip("c2", a, &none)).await.unwrap();
+        set_held(&db, a, mac, &["c2".into()]).await.unwrap();
+        crate::db::collections::put(&db, a, "col", b"name").await.unwrap();
+        sqlx::query("delete from accounts where id = $1").bind(a).execute(&db).await.expect("deleting an account still works");
     }
 
     #[sqlx::test]
