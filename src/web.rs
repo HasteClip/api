@@ -841,6 +841,18 @@ pub async fn cloud_thumb(State(app): State<Arc<App>>, headers: HeaderMap, Path(i
     }
 }
 
+/// The clip's waveform, for the player.
+pub async fn cloud_wave(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let account = match account_of(&app, &headers).await {
+        Ok(a) => a,
+        Err(res) => return res,
+    };
+    match crate::cloud::wave(&app, &account, &id).await {
+        Ok(r) => own_file(r),
+        Err(e) => e.into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct VideoQuery {
     original: Option<String>,

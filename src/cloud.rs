@@ -55,6 +55,8 @@ const ENCRYPTED: &str = "application/octet-stream";
 /// Most a clip's details (as JSON) may be.
 const MAX_META: usize = 64 * 1024;
 const MAX_THUMB: i64 = 5 * 1024 * 1024;
+/// A waveform: its format byte and at most 4096 points of three bytes.
+const MAX_WAVE: usize = 1 + 3 * 4096;
 /// How long a play link works (the app asks for a new one each time it
 /// opens a clip).
 const PLAY_LINK_LIFE: i64 = 12 * 60 * 60;
@@ -164,6 +166,8 @@ pub struct Listed {
     /// "Original quality".
     has_web: bool,
     has_thumb: bool,
+    /// It has a waveform (`…/wave`).
+    has_wave: bool,
     /// In Recently deleted since then.
     deleted_at: Option<String>,
     /// Its share link, if it has one.
@@ -488,6 +492,7 @@ async fn listed(app: &App, c: &CloudClip, replaced: Vec<String>) -> Result<Liste
         replaced,
         has_web: c.web_key.is_some(),
         has_thumb: c.thumb_key.is_some(),
+        has_wave: c.has_wave,
         deleted_at: rfc3339(c.deleted_at),
         link,
         meta,
@@ -545,6 +550,53 @@ pub async fn picture(app: &App, account: &Account, id: &str) -> Result<Response,
             (header::HeaderName::from_static("cdn-cache-control"), "no-store"),
         ],
         picture,
+    )
+        .into_response())
+}
+
+/// Whether `bytes` is a waveform as the app makes them: format 1, then
+/// three bytes a point (the lowest and highest peak, on the app's dB scale
+/// as signed bytes, then the loudness); no points: a clip with no sound.
+pub fn check_wave(bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.len() > MAX_WAVE {
+        return Err("That waveform is too big.");
+    }
+    if bytes.first() != Some(&1) || !(bytes.len() - 1).is_multiple_of(3) {
+        return Err("That isn't a waveform this server knows.");
+    }
+    Ok(())
+}
+
+/// The app's summary of a clip's sound, kept with it (sealed with its key),
+/// for the web player to draw.
+pub async fn put_wave(
+    State(app): State<Arc<App>>,
+    signed: Signed,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, ApiError> {
+    check_wave(&body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let clip = own(&app, &signed.account, &id).await?;
+    if !clip.is_ready() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "It's still uploading."));
+    }
+    db::set_wave(&app.db, &clip.id, &crypt::seal(&key_of(&app, &clip)?, &body)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A clip's waveform for its owner, opened: 404 when it has none (yet).
+pub async fn wave(app: &App, account: &Account, id: &str) -> Result<Response, ApiError> {
+    let clip = own(app, account, id).await?;
+    let sealed = db::wave_of(&app.db, &clip.id).await?.ok_or_else(not_found)?;
+    let wave = crypt::open(&key_of(app, &clip)?, &sealed)
+        .ok_or_else(|| ApiError::internal("cloud", format!("{}'s waveform doesn't open", clip.id)))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+            (header::HeaderName::from_static("cdn-cache-control"), "no-store"),
+        ],
+        wave,
     )
         .into_response())
 }
@@ -1044,6 +1096,16 @@ pub async fn play_file(app: &App, clip: &CloudClip, which: Which, headers: &Head
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waves_are_checked() {
+        assert!(check_wave(&[1]).is_ok(), "no sound");
+        assert!(check_wave(&[1, 0, 10, 20, 250, 5, 9]).is_ok());
+        assert!(check_wave(&[]).is_err());
+        assert!(check_wave(&[2, 0, 0, 0]).is_err(), "another format");
+        assert!(check_wave(&[1, 0, 0]).is_err(), "half a point");
+        assert!(check_wave(&vec![1; MAX_WAVE + 3]).is_err(), "too big");
+    }
 
     #[test]
     fn ranges_are_read_as_browsers_send_them() {
