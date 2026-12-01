@@ -37,6 +37,9 @@ pub struct CloudClip {
     pub fps: Option<f32>,
     pub recorded_at: OffsetDateTime,
     pub deleted_at: Option<OffsetDateTime>,
+    /// In Recently deleted from everywhere (the computers that have it put
+    /// theirs in the Bin), not only from the cloud (they keep theirs).
+    pub deleted_everywhere: bool,
     pub replaces: Option<String>,
     /// It has a waveform (not loaded with it: see [`wave_of`]).
     pub has_wave: bool,
@@ -61,7 +64,7 @@ macro_rules! cloud_clips {
             "select id, account_id, state, wrapped_key, meta, video_key, video_size, web_key, web_size, thumb_key, ",
             "thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, height, ",
             "fps, recorded_at, ",
-            "deleted_at, replaces, (wave is not null) as has_wave from cloud_clips ",
+            "deleted_at, deleted_everywhere, replaces, (wave is not null) as has_wave from cloud_clips ",
             $rest
         )
     };
@@ -175,13 +178,63 @@ pub async fn set_meta(db: &PgPool, id: &str, meta: &[u8]) -> sqlx::Result<()> {
 }
 
 /// Into Recently deleted (`true`), or back out of it.
-pub async fn set_deleted(db: &PgPool, id: &str, deleted: bool) -> sqlx::Result<()> {
-    sqlx::query("update cloud_clips set deleted_at = case when $2 then now() end where id = $1")
+/// Into Recently deleted (`everywhere`, or only from the cloud), or back out.
+pub async fn set_deleted(db: &PgPool, id: &str, deleted: bool, everywhere: bool) -> sqlx::Result<()> {
+    sqlx::query("update cloud_clips set deleted_at = case when $2 then now() end, deleted_everywhere = $3 where id = $1")
         .bind(id)
         .bind(deleted)
+        .bind(everywhere || !deleted)
         .execute(db)
         .await
         .map(drop)
+}
+
+/// What computer `session` has now (those of `ids` that are the account's
+/// clips), in place of what it said before.
+pub async fn set_held(db: &PgPool, account_id: i64, session: i64, ids: &[String]) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("delete from cloud_held where session_id = $1").bind(session).execute(&mut *tx).await?;
+    sqlx::query(
+        "insert into cloud_held (session_id, clip_id) select $1, id from cloud_clips \
+         where account_id = $2 and id = any($3) on conflict do nothing",
+    )
+    .bind(session)
+    .bind(account_id)
+    .bind(ids)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("update sessions set held_at = now() where id = $1").bind(session).execute(&mut *tx).await?;
+    tx.commit().await
+}
+
+/// The account's clips its computers have, as (clip, computer's name): each
+/// computer that said so within `days`, but `except` (the one asking).
+pub async fn holders(db: &PgPool, account_id: i64, except: Option<i64>, days: i32) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as(
+        "select h.clip_id, s.device from cloud_held h join sessions s on s.id = h.session_id \
+         where s.account_id = $1 and s.kind = 'app' and s.held_at > now() - make_interval(days => $3) \
+         and ($2::bigint is null or s.id <> $2) order by s.device",
+    )
+    .bind(account_id)
+    .bind(except)
+    .bind(days)
+    .fetch_all(db)
+    .await
+}
+
+/// Whether one of the account's computers said, within `days`, that it has
+/// clip `id`.
+pub async fn is_held(db: &PgPool, account_id: i64, id: &str, days: i32) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "select exists (select 1 from cloud_held h join sessions s on s.id = h.session_id \
+         where h.clip_id = $2 and s.account_id = $1 and s.kind = 'app' \
+         and s.held_at > now() - make_interval(days => $3))",
+    )
+    .bind(account_id)
+    .bind(id)
+    .bind(days)
+    .fetch_one(db)
+    .await
 }
 
 /// Whether another clip has the file `key` too (an original two versions
@@ -361,12 +414,50 @@ mod tests {
         add(&db, &clip("c1", a, &none)).await.unwrap();
         add(&db, &clip("c2", a, &none)).await.unwrap();
         assert_eq!(used(&db, a).await.unwrap(), 3000, "the clip and its edit folder, not the web copy");
-        set_deleted(&db, "c2", true).await.unwrap();
+        set_deleted(&db, "c2", true, true).await.unwrap();
         assert_eq!(used(&db, a).await.unwrap(), 1500);
         assert!(get(&db, "c2").await.unwrap().unwrap().deleted_at.is_some());
-        set_deleted(&db, "c2", false).await.unwrap();
+        set_deleted(&db, "c2", false, true).await.unwrap();
         assert_eq!(used(&db, a).await.unwrap(), 3000);
         assert_eq!(of_account(&db, a).await.unwrap().len(), 2);
+    }
+
+    #[sqlx::test]
+    async fn which_computers_have_a_clip(db: PgPool) {
+        let a = with_plan(&db).await;
+        let none = Default::default();
+        add(&db, &clip("c1", a, &none)).await.unwrap();
+        add(&db, &clip("c2", a, &none)).await.unwrap();
+        let mac = accounts::add_session(&db, a, b"t1", "app", "Ana's Mac", None).await.unwrap();
+        let pc = accounts::add_session(&db, a, b"t2", "app", "Ana's PC", None).await.unwrap();
+        let web = accounts::add_session(&db, a, b"t3", "web", "Firefox on Windows", None).await.unwrap();
+        // Only the account's clips; a browser has none to speak of.
+        set_held(&db, a, mac, &["c1".into(), "not-ours".into()]).await.unwrap();
+        set_held(&db, a, pc, &["c1".into(), "c2".into()]).await.unwrap();
+        set_held(&db, a, web, &["c2".into()]).await.unwrap();
+        let pairs = |v: Vec<(String, String)>| {
+            let mut v: Vec<String> = v.into_iter().map(|(c, d)| format!("{c} {d}")).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(pairs(holders(&db, a, None, 30).await.unwrap()), ["c1 Ana's Mac", "c1 Ana's PC", "c2 Ana's PC"]);
+        // Asked by the Mac: the others.
+        assert_eq!(pairs(holders(&db, a, Some(mac), 30).await.unwrap()), ["c1 Ana's PC", "c2 Ana's PC"]);
+        // Said again: in place of what it said before.
+        set_held(&db, a, pc, &["c2".into()]).await.unwrap();
+        assert_eq!(pairs(holders(&db, a, Some(mac), 30).await.unwrap()), ["c2 Ana's PC"]);
+        assert!(is_held(&db, a, "c1", 30).await.unwrap());
+        // Not heard from for a while: it doesn't count.
+        sqlx::query("update sessions set held_at = now() - interval '31 days' where id = $1").bind(mac).execute(&db).await.unwrap();
+        assert!(!is_held(&db, a, "c1", 30).await.unwrap());
+        // Deleted from the cloud only, then back: as any clip again.
+        set_deleted(&db, "c2", true, false).await.unwrap();
+        assert!(!get(&db, "c2").await.unwrap().unwrap().deleted_everywhere);
+        set_deleted(&db, "c2", false, false).await.unwrap();
+        assert!(get(&db, "c2").await.unwrap().unwrap().deleted_everywhere);
+        // Gone for good: no computer has it any more.
+        remove(&db, "c2").await.unwrap();
+        assert!(!is_held(&db, a, "c2", 30).await.unwrap());
     }
 
     #[sqlx::test]
@@ -409,8 +500,8 @@ mod tests {
         for id in ["kept", "deleted", "olddeleted"] {
             mark_ready(&db, id).await.unwrap();
         }
-        set_deleted(&db, "deleted", true).await.unwrap();
-        set_deleted(&db, "olddeleted", true).await.unwrap();
+        set_deleted(&db, "deleted", true, true).await.unwrap();
+        set_deleted(&db, "olddeleted", true, true).await.unwrap();
         sqlx::query("update cloud_clips set deleted_at = now() - interval '31 days' where id = 'olddeleted'")
             .execute(&db)
             .await

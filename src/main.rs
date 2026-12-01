@@ -205,6 +205,7 @@ async fn run() -> Result<(), String> {
                 .route("/v1/cloud/clips/{id}/download", get(cloud::download))
                 .route("/v1/cloud/clips/{id}/thumb", get(cloud::thumb))
                 .route("/v1/cloud/clips/{id}/wave", axum::routing::put(cloud::put_wave))
+                .route("/v1/cloud/held", axum::routing::put(cloud::put_held))
                 .route("/v1/cloud/collections", get(collections::list))
                 .route("/v1/cloud/collections/{id}", axum::routing::put(collections::set).delete(collections::delete))
                 .route("/v1/cloud/clips/{id}/restore", post(cloud::restore))

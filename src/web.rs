@@ -847,7 +847,7 @@ pub async fn cloud_clips(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
         Ok(a) => a,
         Err(res) => return res,
     };
-    match crate::cloud::list_of(&app, &account).await {
+    match crate::cloud::list_of(&app, &account, None).await {
         Ok(l) => json(&l),
         Err(e) => e.into_response(),
     }
@@ -1046,17 +1046,13 @@ pub async fn cloud_unlink(State(app): State<Arc<App>>, headers: HeaderMap, Path(
     }
 }
 
-#[derive(Deserialize)]
-pub struct DeleteQuery {
-    now: Option<String>,
-}
-
-/// Into Recently deleted, or `?now=1` gone for good.
+/// Into Recently deleted (everywhere, or `?from=cloud` only from the cloud),
+/// or `?now=1` gone for good.
 pub async fn cloud_delete(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(q): Query<DeleteQuery>,
+    Query(q): Query<crate::cloud::DeleteQuery>,
 ) -> Response {
     if !from_us(&app, &headers) {
         return forbidden();
@@ -1065,7 +1061,7 @@ pub async fn cloud_delete(
         Ok(a) => a,
         Err(res) => return res,
     };
-    match crate::cloud::remove(&app, &account, &id, q.now.is_some()).await {
+    match crate::cloud::remove(&app, &account, &id, q.deleting()).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }
