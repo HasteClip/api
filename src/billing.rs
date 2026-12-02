@@ -154,6 +154,8 @@ pub async fn checkout(app: &App, account: &Account, plan: &Plan, interval: &str)
         field("subscription_data[metadata][account_id]", account.id),
         field("success_url", format!("{base}/thanks?plan={}", plan.key)),
         field("cancel_url", format!("{base}/plans")),
+        // The box for a promotion code on Stripe's page.
+        field("allow_promotion_codes", "true"),
     ];
     if stripe(app)?.managed_payments {
         form.push(field("managed_payments[enabled]", "true"));
