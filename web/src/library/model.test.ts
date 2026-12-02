@@ -189,13 +189,13 @@ describe('old addresses', () => {
 })
 
 describe('deleting from the cloud or everywhere', () => {
-  it('says everywhere when a computer has it too, and where it stays', () => {
+  it('says Delete, however many places it is, and where it stays', () => {
     const mac = clip({ id: 'a', held_on: ['MacBook Pro'] })
     const both = clip({ id: 'b', held_on: ['Gaming PC', 'MacBook Pro'] })
     const cloudOnly = clip({ id: 'c' })
-    expect(deleteWord([mac])).toBe('Delete everywhere')
+    expect(deleteWord([mac])).toBe('Delete')
     expect(deleteWord([cloudOnly])).toBe('Delete')
-    expect(deleteWord([mac, cloudOnly])).toBe('Delete 2 clips everywhere')
+    expect(deleteWord([mac, cloudOnly])).toBe('Delete 2 clips')
     expect(allHeld([mac, both])).toBe(true)
     expect(allHeld([mac, cloudOnly])).toBe(false)
     expect(keptOn([mac, both])).toEqual(['Gaming PC', 'MacBook Pro'])
