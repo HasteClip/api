@@ -295,10 +295,8 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     if (to) open(to)
     else navigate(back)
   }, [next, prev, open, back])
-  const removeClip = useCallback(() => {
-    void actions.remove([clip.id])
-    moveOn()
-  }, [actions, clip.id, moveOn])
+  // Asked first ("Delete from your library?"), then on to the next.
+  const removeClip = useCallback(() => actions.askDelete([clip.id], moveOn), [actions, clip.id, moveOn])
 
   // Scrolling over the picture or the controls scrubs, as in the app: a
   // timeline's width of scrolling goes through the whole clip, down or left
@@ -493,10 +491,10 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
               onSelect: () => (location.href = clipUrl(clip.id, 'download', { recording: true })),
             },
           // Out of the cloud: where it's kept, not a delete.
-          allHeld([clip]) && { label: 'Remove from cloud…', icon: <CloudX size={16} />, onSelect: () => actions.askRemoveFromCloud([clip.id], moveOn) },
+          allHeld([clip]) && { label: 'Remove from cloud', icon: <CloudX size={16} />, onSelect: () => actions.removeFromCloudThen([clip.id], moveOn) },
           { label: 'Keyboard shortcuts', icon: <Keyboard size={16} />, keys: '?', onSelect: () => setKeysOpen(true) },
           'sep',
-          { label: deleteWord([clip]), icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: removeClip },
+          { label: `${deleteWord([clip])}…`, icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: removeClip },
         ]
 
   // The versions, by their pictures: Auto (saying what it plays now), the

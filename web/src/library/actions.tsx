@@ -20,7 +20,7 @@ import {
 } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
 import { said, type CloudClip } from '../api'
-import { andList, bytes, count } from '../format'
+import { andList, count } from '../format'
 import { navigate, query } from '../router'
 import { useStore } from '../store'
 import { Button } from '../ui/Button'
@@ -36,7 +36,7 @@ type Dialogs =
   | { kind: 'delete-collection'; collection: Collection }
   | { kind: 'share'; clip: CloudClip }
   | { kind: 'forget'; ids: string[] }
-  | { kind: 'from-cloud'; ids: string[]; after?: () => void }
+  | { kind: 'delete'; ids: string[]; after?: () => void }
   | null
 
 /** Save a file from this site, as a link clicked with "download" would. */
@@ -109,15 +109,21 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
   }
 
   /** Only from the cloud (into Recently deleted): the computers that have
-   *  them keep theirs. */
+   *  them keep theirs. At once, with no question (they stay in the
+   *  library): the toast says what happened, and offers Undo. */
   const removeFromCloud = async (ids: string[]) => {
     const picked = (store.clips ?? []).filter((c) => ids.includes(c.id))
     const on = andList(keptOn(picked))
+    const one = ids.length === 1
+    const linked = picked.filter((c) => c.link).length
+    const links = linked === 0 ? '' : one ? '. Its link stopped working' : linked === 1 ? '. One’s link stopped working' : '. Their links stopped working'
     try {
       await store.removeFromCloud(ids)
       toast({
         icon: <CloudX size={18} />,
-        text: ids.length === 1 ? `Removed from the cloud. It stays on ${on}` : `Removed ${count(ids.length, 'clip')} from the cloud. They stay on ${on}`,
+        text: one
+          ? `Removed from the cloud. It stays on ${on}, and isn’t backed up now${links}`
+          : `Removed ${count(ids.length, 'clip')} from the cloud. They stay on ${on}, and aren’t backed up now${links}`,
         action: { label: 'Undo', run: () => void store.restore(ids).catch(failed) },
       })
     } catch (e) {
@@ -245,13 +251,13 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
       // Out of the cloud, where computers have them: where they're kept,
       // not a delete.
       allHeld(clips) && {
-        label: n === 1 ? 'Remove from cloud…' : `Remove ${count(n, 'clip')} from cloud…`,
+        label: n === 1 ? 'Remove from cloud' : `Remove ${count(n, 'clip')} from cloud`,
         icon: <CloudX size={16} />,
-        onSelect: () => setDialog({ kind: 'from-cloud', ids }),
+        onSelect: () => void removeFromCloud(ids),
       },
       context?.onSelect && !opts.player && { label: context.selecting ? 'Deselect' : 'Select', onSelect: () => context.onSelect?.(ids) },
       'sep',
-      { label: deleteWord(clips), icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: () => void remove(ids) },
+      { label: `${deleteWord(clips)}…`, icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: () => setDialog({ kind: 'delete', ids }) },
     ]
   }
 
@@ -327,11 +333,17 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
       {dialog?.kind === 'share' && (
         <ShareDialog clipId={dialog.clip.id} onClose={() => setDialog(null)} onUnshare={(c) => void unshare(c)} onFailed={failed} />
       )}
-      {dialog?.kind === 'from-cloud' && <FromCloudDialog clips={(store.clips ?? []).filter((c) => dialog.ids.includes(c.id))} onClose={() => setDialog(null)} onDelete={() => {
-        const { ids, after } = dialog
-        setDialog(null)
-        void removeFromCloud(ids).then(() => after?.())
-      }} />}
+      {dialog?.kind === 'delete' && (
+        <DeleteDialog
+          clips={(store.clips ?? []).filter((c) => dialog.ids.includes(c.id))}
+          onClose={() => setDialog(null)}
+          onDelete={() => {
+            const { ids, after } = dialog
+            setDialog(null)
+            void remove(ids).then(() => after?.())
+          }}
+        />
+      )}
       {dialog?.kind === 'forget' && (
         <Dialog
           title={dialog.ids.length === 1 ? 'Delete it for good?' : `Delete ${count(dialog.ids.length, 'clip')} for good?`}
@@ -370,7 +382,10 @@ export function useClipActions(context?: { filter?: Filter; selecting?: boolean;
     remove,
     removeFromCloud,
     /** "Remove from the cloud?" for these clips (`after`: once they are). */
-    askRemoveFromCloud: (ids: string[], after?: () => void) => setDialog({ kind: 'from-cloud', ids, after }),
+    /** Remove from the cloud at once (`after`: once it's done). */
+    removeFromCloudThen: (ids: string[], after?: () => void) => void removeFromCloud(ids).then(() => after?.()),
+    /** "Delete from your library?" for these clips (`after`: once they're deleted). */
+    askDelete: (ids: string[], after?: () => void) => setDialog({ kind: 'delete', ids, after }),
     restore,
     moveTo,
     putIn,
@@ -574,25 +589,25 @@ function ShareDialog({
   )
 }
 
-/** "Remove from the cloud?": where the clips stay, the room it frees, and a
- *  link that stops. */
-function FromCloudDialog({ clips, onClose, onDelete }: { clips: CloudClip[]; onClose: () => void; onDelete: () => void }) {
+/** "Delete from your library?": they go from every computer that has them
+ *  too (out of sight from here, as Photos and Google Photos ask), into
+ *  Recently deleted for 30 days, and links stop. */
+function DeleteDialog({ clips, onClose, onDelete }: { clips: CloudClip[]; onClose: () => void; onDelete: () => void }) {
   const n = clips.length
-  const on = andList(keptOn(clips))
-  const room = clips.reduce((sum, c) => sum + c.size, 0)
   const shared = clips.filter((c) => c.link).length
   const link = shared === 0 ? '' : n === 1 ? ' Its link stops working too.' : shared === 1 ? ' One of them is shared: that link stops working too.' : ` ${shared} of them are shared: those links stop working too.`
+  const title = n === 1 ? titleOf(clips[0]) : ''
   return (
     <Dialog
-      title={n === 1 ? 'Remove from the cloud?' : `Remove ${count(n, 'clip')} from the cloud?`}
-      text={`${n === 1 ? 'It stays' : 'They stay'} on ${on}. ${n === 1 ? 'Its' : 'Their'} ${bytes(room)} of cloud storage is free now, and Recently deleted keeps the cloud copy for 30 days.${link}`}
+      title={n === 1 ? 'Delete from your library?' : `Delete ${count(n, 'clip')} from your library?`}
+      text={`${n === 1 ? `“${title}” is removed from your library, and from the computers that have it. Recently deleted keeps it` : 'They’re removed from your library, and from the computers that have them. Recently deleted keeps them'} for 30 days.${link}`}
       onClose={onClose}
       onSubmit={onDelete}
       buttons={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button kind="primary" type="submit">
-            Remove from cloud
+          <Button kind="danger" type="submit">
+            Delete
           </Button>
         </>
       }
