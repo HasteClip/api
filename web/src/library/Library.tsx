@@ -447,7 +447,7 @@ export function Library({ filter }: { filter: Filter }) {
           }}
         >
           <div className="lib-content" ref={content}>
-          {!narrow && clips && <Glass scroller={scroller} content={content} layout={`${viewKey}|${q}|${sort}|${cols}|${[...folded].join(',')}|${shown.map((c) => c.id + (c.has_thumb ? '' : '-')).join(',')}`} />}
+          {!narrow && clips && <Glass scroller={scroller} content={content} layout={`${viewKey}|${q}|${sort}|${cols}|${[...folded].join(',')}|${shown.map((c) => c.id + (c.has_thumb && c.state === 'ready' ? '' : '-')).join(',')}`} />}
           <header className="lib-head">
             {narrow ? (
               <Button kind="ghost" className="lib-title-btn" trail={<CaretDown size={14} />} onClick={(e) => showMenu(narrowMenu(), spotUnder(e.currentTarget))}>
