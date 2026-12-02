@@ -313,10 +313,10 @@ export function keptOn(clips: CloudClip[]): string[] {
  *  too (deleted from the cloud, it stays there). */
 export const allHeld = (clips: CloudClip[]) => clips.length > 0 && clips.every((c) => c.held_on.length > 0)
 
-/** What deleting these clips says: "Delete everywhere" when any of them is
- *  on one of the account's computers too, else "Delete". */
+/** What deleting these clips says: "Delete" (from the library everywhere,
+ *  as in Photos and OneDrive), with how many. Taking them out of the cloud
+ *  only, where computers have them, is "Remove from cloud", not a delete. */
 export function deleteWord(clips: CloudClip[]): string {
   const n = clips.length
-  const all = n === 1 ? '' : ` ${n} clips`
-  return clips.some((c) => c.held_on.length > 0) ? `Delete${all} everywhere` : `Delete${all}`
+  return n === 1 ? 'Delete' : `Delete ${n} clips`
 }

@@ -492,9 +492,10 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
               icon: <DownloadSimple size={16} />,
               onSelect: () => (location.href = clipUrl(clip.id, 'download', { recording: true })),
             },
+          // Out of the cloud: where it's kept, not a delete.
+          allHeld([clip]) && { label: 'Remove from cloud…', icon: <CloudX size={16} />, onSelect: () => actions.askRemoveFromCloud([clip.id], moveOn) },
           { label: 'Keyboard shortcuts', icon: <Keyboard size={16} />, keys: '?', onSelect: () => setKeysOpen(true) },
           'sep',
-          allHeld([clip]) && { label: 'Delete from cloud…', icon: <CloudX size={16} />, danger: true, onSelect: () => actions.askRemoveFromCloud([clip.id], moveOn) },
           { label: deleteWord([clip]), icon: <Trash size={16} />, keys: 'Del', danger: true, onSelect: removeClip },
         ]
 
