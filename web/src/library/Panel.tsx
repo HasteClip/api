@@ -71,7 +71,7 @@ export const Panel = forwardRef<HTMLInputElement, Props>(function Panel(
   const shared = n({ kind: 'shared' })
   const deleted = n({ kind: 'deleted' })
   const loose = live.filter((c) => folderOf(c) === null).length
-  const cover = (id: string) => live.find((c) => c.has_thumb && inFilter(c, { kind: 'collection', id }, collections))
+  const cover = (id: string) => live.find((c) => c.has_thumb && c.state === 'ready' && inFilter(c, { kind: 'collection', id }, collections))
   // Where clips being dragged would go now (the row that says so).
   const dropOn = useSyncExternalStore(subscribeDrag, dropTargetNow)
   const target = (on: DropOn) => ({ drop: on, over: dropOn === dropKey(on) })

@@ -45,7 +45,10 @@ export const Card = memo(function Card({ clip, href, selected, selecting, goesOn
         aria-label={title}
         tabIndex={0}
       >
-        {clip.has_thumb ? <img src={clipUrl(clip.id, 'thumb')} alt="" loading="lazy" decoding="async" draggable={false} /> : <span className="card-blank" />}
+        {/* Its picture goes up after the video: asked for once it's there
+            (asked for before, it fails, and a failed picture isn't asked
+            for again). */}
+        {clip.has_thumb && !uploading ? <img src={clipUrl(clip.id, 'thumb')} alt="" loading="lazy" decoding="async" draggable={false} /> : <span className="card-blank" />}
         <span className="card-pills-r">
           {uploading ? (
             <span className="pill">
