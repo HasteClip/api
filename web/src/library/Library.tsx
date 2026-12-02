@@ -240,9 +240,10 @@ export function Library({ filter }: { filter: Filter }) {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size) {
         e.preventDefault()
         const ids = [...selected]
-        setSelected(new Set())
-        if (deleted) actions.forget(ids)
-        else void actions.remove(ids)
+        if (deleted) {
+          setSelected(new Set())
+          actions.forget(ids)
+        } else actions.askDelete(ids, () => setSelected(new Set()))
       } else if (e.key === 'F2' && selected.size === 1 && !deleted) {
         e.preventDefault()
         const clip = clips?.find((c) => selected.has(c.id))
@@ -391,8 +392,7 @@ export function Library({ filter }: { filter: Filter }) {
             icon={<Trash size={15} />}
             onClick={() => {
               const ids = [...selected]
-              setSelected(new Set())
-              void actions.remove(ids)
+              actions.askDelete(ids, () => setSelected(new Set()))
             }}
           >
             {deleteWord(selection).replace(' clips', '')}
