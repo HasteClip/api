@@ -136,10 +136,10 @@ export type Meta = {
   edit?: { parts: [number, number][]; recording: number } | null
 }
 
-/** A clip in the cloud, as listed. */
+/** A clip in the cloud, as listed: all up (the list leaves out one that's
+ *  on its way, as a cloud drive does a file). */
 export type CloudClip = {
   id: string
-  state: 'uploading' | 'ready' | string
   title: string
   game: string | null
   recorded_at: string | null

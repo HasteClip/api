@@ -190,6 +190,16 @@ pub async fn of_account(db: &PgPool, account_id: i64) -> sqlx::Result<Vec<CloudC
     sqlx::query_as(cloud_clips!("where account_id = $1 order by recorded_at desc")).bind(account_id).fetch_all(db).await
 }
 
+/// An account's clips that are all up, Recently deleted too; newest
+/// recorded first. What the list shows: not one on its way up, nor one
+/// whose upload stopped (which goes for good a day on, see [`due`]).
+pub async fn uploaded_of_account(db: &PgPool, account_id: i64) -> sqlx::Result<Vec<CloudClip>> {
+    sqlx::query_as(cloud_clips!("where account_id = $1 and state = 'ready' order by recorded_at desc"))
+        .bind(account_id)
+        .fetch_all(db)
+        .await
+}
+
 /// Bytes an account has in its storage: every clip not in Recently deleted,
 /// uploaded or on its way. An original two versions share counts once.
 pub async fn used(db: &PgPool, account_id: i64) -> sqlx::Result<i64> {
@@ -677,6 +687,21 @@ mod tests {
         // Gone for good: nothing points at it.
         remove(&db, "v3").await.unwrap();
         assert!(replaced_of_account(&db, a).await.unwrap().is_empty());
+    }
+
+    #[sqlx::test]
+    async fn the_list_has_clips_once_they_are_up(db: PgPool) {
+        let a = with_plan(&db).await;
+        let none = Default::default();
+        add(&db, &clip("up", a, &none)).await.unwrap();
+        add(&db, &clip("going", a, &none)).await.unwrap();
+        mark_ready(&db, "up").await.unwrap();
+        let ids = |clips: Vec<CloudClip>| clips.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(uploaded_of_account(&db, a).await.unwrap()), ["up"], "not one on its way up");
+        // Deleting the account still finds both, to delete their files.
+        assert_eq!(of_account(&db, a).await.unwrap().len(), 2);
+        mark_ready(&db, "going").await.unwrap();
+        assert_eq!(uploaded_of_account(&db, a).await.unwrap().len(), 2);
     }
 
     #[sqlx::test]

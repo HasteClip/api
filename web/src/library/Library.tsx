@@ -172,7 +172,6 @@ export function Library({ filter }: { filter: Filter }) {
   const open = (clip: CloudClip) => (e: MouseEvent) => {
     if (e.button !== 0) return
     e.preventDefault()
-    if (clip.state !== 'ready') return
     if (e.metaKey || e.ctrlKey || e.shiftKey || selected.size > 0) return pick(clip, e)
     actions.play(clip)
   }
@@ -184,7 +183,6 @@ export function Library({ filter }: { filter: Filter }) {
 
   const cardMenu = (clip: CloudClip) => (e: MouseEvent) => {
     e.preventDefault()
-    if (clip.state !== 'ready') return
     const ids = selected.has(clip.id) ? [...selected] : [clip.id]
     showMenu(actions.menuFor(ids), { x: e.clientX, y: e.clientY })
   }
@@ -234,7 +232,7 @@ export function Library({ filter }: { filter: Filter }) {
       if (typing || document.querySelector('.menu, .dialog')) return
       if (mod && e.key.toLowerCase() === 'a') {
         e.preventDefault()
-        setSelected(new Set(order.filter((c) => c.state === 'ready').map((c) => c.id)))
+        setSelected(new Set(order.map((c) => c.id)))
       } else if (e.key === 'Escape' && selected.size) {
         setSelected(new Set())
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size) {
@@ -333,7 +331,7 @@ export function Library({ filter }: { filter: Filter }) {
       <Button kind="ghost" small icon={<X size={15} weight="bold" />} tip="Deselect" keys="Esc" onClick={() => setSelected(new Set())} />
       <span className="selection-count">{selection.length} selected</span>
       {selection.length < order.length && (
-        <Button kind="ghost" small onClick={() => setSelected(new Set(order.filter((c) => c.state === 'ready').map((c) => c.id)))}>
+        <Button kind="ghost" small onClick={() => setSelected(new Set(order.map((c) => c.id)))}>
           Select all
         </Button>
       )}
@@ -447,7 +445,7 @@ export function Library({ filter }: { filter: Filter }) {
           }}
         >
           <div className="lib-content" ref={content}>
-          {!narrow && clips && <Glass scroller={scroller} content={content} layout={`${viewKey}|${q}|${sort}|${cols}|${[...folded].join(',')}|${shown.map((c) => c.id + (c.has_thumb && c.state === 'ready' ? '' : '-')).join(',')}`} />}
+          {!narrow && clips && <Glass scroller={scroller} content={content} layout={`${viewKey}|${q}|${sort}|${cols}|${[...folded].join(',')}|${shown.map((c) => c.id + (c.has_thumb ? '' : '-')).join(',')}`} />}
           <header className="lib-head">
             {narrow ? (
               <Button kind="ghost" className="lib-title-btn" trail={<CaretDown size={14} />} onClick={(e) => showMenu(narrowMenu(), spotUnder(e.currentTarget))}>

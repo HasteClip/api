@@ -27,7 +27,6 @@ function clip(over: Partial<CloudClip> & { file?: string; folder?: string | null
   const { file, folder, collections, ...rest } = over
   return {
     id: 'c1',
-    state: 'ready',
     title: 'Ace on Mirage',
     game: 'CS2',
     recorded_at: '2026-11-30T14:51:01Z',

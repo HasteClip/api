@@ -165,7 +165,7 @@ export function filterName(f: Filter, cols: Collections = NO_COLLECTIONS): strin
 }
 
 export function inFilter(c: CloudClip, f: Filter, cols: Collections = NO_COLLECTIONS): boolean {
-  if (f.kind === 'deleted') return !isLive(c) && c.state === 'ready'
+  if (f.kind === 'deleted') return !isLive(c)
   if (!isLive(c)) return false
   switch (f.kind) {
     case 'all':

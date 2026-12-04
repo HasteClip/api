@@ -414,9 +414,6 @@
 .card-pills-l {
   left: 7px;
 }
-.card.uploading .card-pic {
-  opacity: 0.55;
-}
 .card.selected .card-pic {
   outline: 2.5px solid var(--text);
   outline-offset: 4px;
