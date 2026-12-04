@@ -29,7 +29,7 @@ export function Delete() {
   }
 
   if (!a) return <AppShell title="Delete your account">{null}</AppShell>
-  const clips = (store.clips ?? []).filter((c) => c.state === 'ready').length
+  const clips = store.clips?.length ?? 0
   const live = (store.clips ?? []).filter(isLive).length
   return (
     <AppShell title="Delete your account">

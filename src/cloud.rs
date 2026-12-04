@@ -5,7 +5,8 @@
 //! What the app calls (its token, as `account_api.rs`):
 //!
 //! - `GET /v1/cloud`: room used and left, and whether it can upload now.
-//! - `GET /v1/cloud/clips`: every clip, Recently deleted too.
+//! - `GET /v1/cloud/clips`: every clip that's all up (not one on its way),
+//!   Recently deleted too.
 //! - `POST /v1/cloud/clips`: start uploading one (its key, its details, the
 //!   sizes of its files): links to upload them, straight to the bucket.
 //!   `replaces` names the clip it's a new version of (an edit).
@@ -163,7 +164,8 @@ fn open_meta(key: &[u8; 32], clip: &CloudClip) -> serde_json::Value {
 #[derive(Serialize)]
 pub struct Listed {
     id: String,
-    /// `uploading` or `ready`.
+    /// `ready`: a clip on its way up isn't listed (see `list_of`). Kept, as
+    /// apps read it.
     state: String,
     title: String,
     game: Option<String>,
@@ -221,9 +223,15 @@ pub async fn list(State(app): State<Arc<App>>, signed: Signed) -> Result<Json<Ve
 
 /// The account's clips, the newest first, Recently deleted too; which of its
 /// computers have each, but `asking` (the computer asking, if one is).
+///
+/// Only those that are all up: a clip shows once its upload has finished,
+/// as a file does in any cloud drive. One on its way up isn't news to the
+/// computer sending it, and the others can't tell whether it still is: the
+/// files go straight to the bucket, so an upload that stopped (the app
+/// closed, its connection gone) would look as if it were going on.
 pub async fn list_of(app: &App, account: &Account, asking: Option<i64>) -> Result<Vec<Listed>, ApiError> {
     master(app)?;
-    let clips = db::of_account(&app.db, account.id).await?;
+    let clips = db::uploaded_of_account(&app.db, account.id).await?;
     let mut replaced: HashMap<String, Vec<String>> = HashMap::new();
     for (old, new) in db::replaced_of_account(&app.db, account.id).await? {
         replaced.entry(new).or_default().push(old);

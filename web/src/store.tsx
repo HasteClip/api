@@ -1,6 +1,6 @@
 // The signed-in account, its clips and its storage: asked for once, kept up
-// to date (when the tab comes back, and while clips are uploading), and
-// changed in place at once, put back if the server says no.
+// to date (as they change, and when the tab comes back), and changed in
+// place at once, put back if the server says no.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError, cloud, getAccount, getConfig, newId, said, type Account, type ClipChange, type CloudClip, type Config, type Meta, type Storage } from './api'
@@ -156,8 +156,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [loadClips])
 
-  // Without that word: fresh again when the tab comes back, and every few
-  // seconds while a clip's still on its way up.
+  // Without that word: fresh again when the tab comes back.
   useEffect(() => {
     const back = () => {
       if (!live.current && document.visibilityState === 'visible' && Date.now() - looked.current > LOOK_EVERY) void loadClips()
@@ -165,14 +164,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     document.addEventListener('visibilitychange', back)
     return () => document.removeEventListener('visibilitychange', back)
   }, [loadClips])
-  const uploading = clips?.some((c) => c.state !== 'ready' && !c.deleted_at)
-  useEffect(() => {
-    if (!uploading) return
-    const t = window.setInterval(() => {
-      if (!live.current) void loadClips()
-    }, 5000)
-    return () => window.clearInterval(t)
-  }, [uploading, loadClips])
 
   /** Change clips here at once; if the server says no, put them back. */
   const optimistic = useCallback(

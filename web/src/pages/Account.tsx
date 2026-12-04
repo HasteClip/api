@@ -94,7 +94,7 @@ export function Account() {
   const plan = planView(a, store.config?.link_days ?? 90)
   const s = store.storage
   const live = (store.clips ?? []).filter(isLive)
-  const deleted = (store.clips ?? []).filter((c) => c.deleted_at && c.state === 'ready').length
+  const deleted = (store.clips ?? []).filter((c) => c.deleted_at).length
   const share = (store.clips ?? []).filter((c) => c.link).length
   const signOutHere = () =>
     act(

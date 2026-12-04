@@ -88,8 +88,6 @@ export function Player({ id }: { id: string }) {
         back={back}
       />
     )
-  if (clip.state !== 'ready')
-    return <Gone title="It’s still uploading" text="It plays here once HasteClip on your computer has finished backing it up." back={back} />
   return <Watch key={clip.id} clip={clip} from={from} back={back} />
 }
 
@@ -166,7 +164,7 @@ function Watch({ clip, from, back }: { clip: CloudClip; from: Filter; back: stri
     const all = store.clips ?? []
     const f: Filter = deleted ? { kind: 'deleted' } : from
     return sorted(
-      all.filter((c) => inFilter(c, f, store.collections) && c.state === 'ready'),
+      all.filter((c) => inFilter(c, f, store.collections)),
       'newest',
     )
   }, [store.clips, store.collections, from, deleted])
