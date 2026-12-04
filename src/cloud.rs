@@ -9,8 +9,11 @@
 //!   Recently deleted too.
 //! - `POST /v1/cloud/clips`: start uploading one (its key, its details, the
 //!   sizes of its files): links to upload them, straight to the bucket.
-//!   `replaces` names the clip it's a new version of (an edit).
-//! - `POST /v1/cloud/clips/{id}/complete`: they're uploaded.
+//!   `replaces` names the clip it's a new version of (an edit). The uploads
+//!   this app started before and didn't finish are given up: they stop
+//!   counting against the storage (see `room_to_start`).
+//! - `POST /v1/cloud/clips/{id}/complete`: they're uploaded. One given up
+//!   meanwhile is kept only if there's room for it now.
 //! - `GET /v1/cloud/clips/{id}/download`: its key, its details, and links to
 //!   download its files (the app decrypts them).
 //! - `GET /v1/cloud/clips/{id}/thumb`: its picture, decrypted.
@@ -109,14 +112,47 @@ struct Room {
     kept_until: Option<OffsetDateTime>,
 }
 
-async fn room(app: &App, account: &Account) -> Result<Room, ApiError> {
-    let used = db::used(&app.db, account.id).await?;
+async fn room<'e>(conn: impl sqlx::PgExecutor<'e>, account: &Account) -> Result<Room, ApiError> {
+    let used = db::used(conn, account.id).await?;
     let plan = account.plan().and_then(billing::plan);
     let kept_until = match (plan, account.plan_ended_at) {
         (None, Some(ended)) => Some(ended + time::Duration::days(i64::from(db::KEPT_AFTER_PLAN_DAYS))),
         _ => None,
     };
     Ok(Room { used, quota: plan.map_or(0, |p| p.storage), writable: plan.is_some(), kept_until })
+}
+
+impl Room {
+    /// Why `adds` more bytes can't go up now, with `freed` going (the version
+    /// they replace): there's no plan, or no room for them.
+    fn refuses(&self, freed: i64, adds: i64) -> Option<ApiError> {
+        if !self.writable {
+            Some(needs_plan())
+        } else if self.used - freed + adds > self.quota {
+            Some(ApiError::new(
+                StatusCode::CONFLICT,
+                "Your cloud storage is full. Free some up, or take a bigger plan.",
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+fn needs_plan() -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, "Cloud storage needs a plan.")
+}
+
+/// The room for an upload app `session` is starting, once those it started
+/// before and didn't finish are given up. It sends one clip at a time and
+/// never picks an upload up again, so those have stopped for good (it was
+/// closed, went offline, paused for a game). The server can't see that
+/// otherwise: their files go straight to the bucket. Given up, they stop
+/// counting now, so trying a clip again near the limit isn't refused because
+/// the try before still takes the room.
+async fn room_to_start(pool: &sqlx::PgPool, account: &Account, session: i64) -> Result<Room, ApiError> {
+    db::give_up_uploads_of(pool, session).await?;
+    room(pool, account).await
 }
 
 #[derive(Serialize)]
@@ -138,7 +174,7 @@ pub async fn storage(State(app): State<Arc<App>>, signed: Signed) -> Result<Json
 pub async fn storage_of(app: &App, account: &Account) -> Result<Storage, ApiError> {
     master(app)?;
     let version = crate::db::accounts::cloud_version(&app.db, account.id).await?;
-    let r = room(app, account).await?;
+    let r = room(&app.db, account).await?;
     Ok(Storage { used: r.used, quota: r.quota, writable: r.writable, kept_until: rfc3339(r.kept_until), version })
 }
 
@@ -377,9 +413,9 @@ pub async fn create(
     if n.codec.as_deref().is_some_and(|c| !is_codec_name(c)) {
         return Err(bad("The clip's codec isn't right."));
     }
-    let r = room(&app, account).await?;
+    let r = room_to_start(&app.db, account, signed.session.id).await?;
     if !r.writable {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Cloud storage needs a plan."));
+        return Err(needs_plan());
     }
     let replaced = match &n.replaces {
         Some(id) => Some(own(&app, account, id).await?),
@@ -402,11 +438,8 @@ pub async fn create(
     };
     let freed = replaced.as_ref().map_or(0, CloudClip::counted);
     let adds = n.video_size + n.assets_size.unwrap_or(0) + kept.as_ref().map_or(n.original_size.unwrap_or(0), |k| k.1);
-    if r.used - freed + adds > r.quota {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Your cloud storage is full. Free some up, or take a bigger plan.",
-        ));
+    if let Some(refused) = r.refuses(freed, adds) {
+        return Err(refused);
     }
 
     let id = ids::token().trim_start_matches("hct_")[..16].to_owned();
@@ -469,6 +502,7 @@ pub async fn create(
             codec: n.codec.as_deref(),
             recorded_at,
             replaces: replaced.as_ref().map(|c| c.id.as_str()),
+            session_id: Some(signed.session.id),
         },
     )
     .await?;
@@ -551,7 +585,14 @@ pub async fn complete(
                 "The clip didn't arrive encrypted. Upload it again.",
             ));
         }
-        db::mark_ready(&app.db, &clip.id).await?;
+        // Ready, unless it was given up meanwhile and there's no room for it
+        // now: then none of it is kept.
+        if let Some(refused) = make_ready(&app.db, &signed.account, &clip).await? {
+            if let Err(e) = purge(&app, &clip).await {
+                tracing::warn!(clip = clip.id, "couldn't delete an upload refused for room: {e}");
+            }
+            return Err(refused);
+        }
         // A new version: its link moves over, and the old one goes (what
         // knew it finds this one).
         if let Some(old) = &clip.replaces
@@ -568,6 +609,33 @@ pub async fn complete(
     let replaced = clip.replaces.iter().cloned().collect();
     // Just up: no other computer has said it has this version yet.
     Ok(Json(listed(&app, &clip, replaced, Vec::new()).await?))
+}
+
+/// Clip `clip`, all uploaded, made ready: unless its app gave it up (it
+/// started another since, see `room_to_start`; so this is a second copy of
+/// the app, signed in with the same token, that was still sending it) and
+/// there isn't room for it now. Then it's left as it is, and why is
+/// returned. It's held while that's decided, so it can't be given up
+/// meanwhile; all of that on the one connection, so a burst of these can't
+/// leave each holding one and waiting for another.
+async fn make_ready(pool: &sqlx::PgPool, account: &Account, clip: &CloudClip) -> Result<Option<ApiError>, ApiError> {
+    let mut tx = pool.begin().await?;
+    if db::hold_upload(&mut tx, &clip.id).await? == Some(true) {
+        let freed = match &clip.replaces {
+            Some(old) => db::get(&mut *tx, old)
+                .await?
+                .filter(|o| o.account_id == account.id)
+                .as_ref()
+                .map_or(0, CloudClip::counted),
+            None => 0,
+        };
+        if let Some(refused) = room(&mut *tx, account).await?.refuses(freed, clip.counted()) {
+            return Ok(Some(refused));
+        }
+    }
+    db::mark_ready(&mut *tx, &clip.id).await?;
+    tx.commit().await?;
+    Ok(None)
 }
 
 /// A clip as the lists say it. One whose key doesn't unwrap (it shouldn't
@@ -912,7 +980,7 @@ pub async fn restore(
 pub async fn bring_back(app: &App, account: &Account, id: &str) -> Result<(), ApiError> {
     let clip = own(app, account, id).await?;
     if clip.deleted_at.is_some() {
-        let r = room(app, account).await?;
+        let r = room(&app.db, account).await?;
         if r.used + clip.counted() > r.quota && r.writable {
             return Err(ApiError::new(StatusCode::CONFLICT, "There isn't room for it in your cloud storage."));
         }
@@ -1388,5 +1456,163 @@ mod tests {
             attachment("Ace på Mirage.mp4"),
             "attachment; filename=\"Ace p_ Mirage.mp4\"; filename*=UTF-8''Ace%20p%C3%A5%20Mirage.mp4"
         );
+    }
+
+    // Uploads an app gave up: what `create` and `complete` decide with.
+
+    const GB: i64 = 1_000_000_000;
+
+    /// Ana, on Plus (500 GB), signed in on two computers: theirs.
+    async fn on_plus(pool: &sqlx::PgPool) -> (Account, i64, i64) {
+        use crate::db::accounts;
+        let a = accounts::account_for_email(pool, "ana@example.com").await.unwrap();
+        let plan = accounts::PlanState {
+            subscription_id: "sub",
+            plan: "plus",
+            interval: "month",
+            status: "active",
+            period_end: None,
+            cancels: false,
+            next: None,
+        };
+        accounts::set_plan(pool, a.id, &plan).await.unwrap();
+        let mac = accounts::add_session(pool, a.id, b"mac", "app", "Ana's Mac", None).await.unwrap();
+        let pc = accounts::add_session(pool, a.id, b"pc", "app", "Ana's PC", None).await.unwrap();
+        (accounts::account(pool, a.id).await.unwrap().unwrap(), mac, pc)
+    }
+
+    /// Clip `id`, `gb` GB, on its way up from `session` (a new version of
+    /// `replaces`).
+    async fn sending(pool: &sqlx::PgPool, account: &Account, id: &str, gb: i64, session: i64, replaces: Option<&str>) {
+        let video_key = format!("cloud/{}/{id}/video", account.id);
+        let uploads = HashMap::from([("video".to_owned(), format!("upload-{id}"))]);
+        let clip = NewCloudClip {
+            id,
+            account_id: account.id,
+            wrapped_key: b"k",
+            meta: b"m",
+            video_key: &video_key,
+            video_size: gb * GB,
+            web_key: None,
+            web_size: None,
+            web_width: None,
+            web_height: None,
+            thumb_key: None,
+            thumb_size: None,
+            assets_key: None,
+            assets_size: None,
+            original_key: None,
+            original_size: None,
+            uploads: &uploads,
+            duration_ms: 30_000,
+            width: 1920,
+            height: 1080,
+            fps: None,
+            codec: None,
+            recorded_at: OffsetDateTime::now_utc(),
+            replaces,
+            session_id: Some(session),
+        };
+        db::add(pool, &clip).await.unwrap();
+    }
+
+    async fn used_gb(pool: &sqlx::PgPool, account: &Account) -> i64 {
+        db::used(pool, account.id).await.unwrap() / GB
+    }
+
+    /// An app sends one clip at a time and never picks an upload up again:
+    /// when it starts another, the one before is given up, and the room it
+    /// took is free at once. Another computer's upload is left as it is.
+    #[sqlx::test]
+    async fn a_new_upload_gives_up_the_one_before(pool: sqlx::PgPool) {
+        use crate::db::accounts;
+        let (ana, mac, pc) = on_plus(&pool).await;
+        sending(&pool, &ana, "kept", 200, mac, None).await;
+        db::mark_ready(&pool, "kept").await.unwrap();
+        sending(&pool, &ana, "pcs", 50, pc, None).await;
+        // The Mac's upload stops (closed, offline, paused for a game): it
+        // counts until the Mac starts another.
+        sending(&pool, &ana, "first", 200, mac, None).await;
+        assert_eq!(used_gb(&pool, &ana).await, 450);
+
+        // The Mac tries the clip again. With the try before, that's 650 GB.
+        let before = accounts::cloud_version(&pool, ana.id).await.unwrap();
+        let Ok(r) = room_to_start(&pool, &ana, mac).await else { panic!("no room") };
+        assert_eq!(r.used, 250 * GB, "the try before is given up; the PC's 50 GB still count");
+        assert!(r.refuses(0, 200 * GB).is_none(), "so the clip fits again");
+        assert!(accounts::cloud_version(&pool, ana.id).await.unwrap() > before, "the storage shown follows");
+        sending(&pool, &ana, "again", 200, mac, None).await;
+        assert_eq!(used_gb(&pool, &ana).await, 450);
+
+        // Given up, it isn't ready: never listed, and gone for good a day
+        // after it started, as any upload that never finished.
+        assert!(!db::get(&pool, "first").await.unwrap().unwrap().is_ready());
+        let ids = |clips: Vec<CloudClip>| clips.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(db::uploaded_of_account(&pool, ana.id).await.unwrap()), ["kept"]);
+        assert!(db::due(&pool).await.unwrap().is_empty());
+        sqlx::query("update cloud_clips set created_at = now() - interval '25 hours' where id = 'first'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(ids(db::due(&pool).await.unwrap()), ["first"]);
+
+        // The PC's upload goes on as it was, its own; signing the PC out
+        // leaves it too.
+        let on_its_way: bool =
+            sqlx::query_scalar("select session_id = $1 and given_up_at is null from cloud_clips where id = 'pcs'")
+                .bind(pc)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(on_its_way);
+        assert!(accounts::delete_session(&pool, ana.id, pc).await.unwrap());
+        assert!(db::get(&pool, "pcs").await.unwrap().is_some());
+        assert_eq!(used_gb(&pool, &ana).await, 450);
+    }
+
+    /// One given up that finishes after all (a second copy of the app,
+    /// signed in with the same token, was still sending it) is taken in
+    /// only if there's room for it now. One that wasn't given up is made
+    /// ready as before: its room was had when it started.
+    #[sqlx::test]
+    async fn a_given_up_upload_that_finishes_needs_room(pool: sqlx::PgPool) {
+        let (ana, mac, _) = on_plus(&pool).await;
+        let ready = async |id: &str| -> Option<StatusCode> {
+            let clip = db::get(&pool, id).await.unwrap().unwrap();
+            match make_ready(&pool, &ana, &clip).await {
+                Ok(refused) => refused.map(|e| e.status()),
+                Err(e) => panic!("{id}: {}", e.status()),
+            }
+        };
+        let give_up = async || {
+            let Ok(_) = room_to_start(&pool, &ana, mac).await else { panic!("no room") };
+        };
+        sending(&pool, &ana, "one", 300, mac, None).await;
+        give_up().await;
+        sending(&pool, &ana, "two", 300, mac, None).await;
+        assert_eq!(ready("one").await, Some(StatusCode::CONFLICT), "600 GB don't fit in 500");
+        assert!(!db::get(&pool, "one").await.unwrap().unwrap().is_ready(), "it's left, to go");
+        assert_eq!(used_gb(&pool, &ana).await, 300);
+        assert_eq!(ready("two").await, None);
+        assert_eq!(ready("two").await, None, "told twice: as it was");
+        assert_eq!(used_gb(&pool, &ana).await, 300);
+
+        // With room for it, it's taken in, and counts again.
+        sending(&pool, &ana, "three", 100, mac, None).await;
+        give_up().await;
+        sending(&pool, &ana, "four", 100, mac, None).await;
+        assert_eq!(used_gb(&pool, &ana).await, 400);
+        assert_eq!(ready("three").await, None, "500 GB fit in 500");
+        assert!(db::get(&pool, "three").await.unwrap().unwrap().is_ready());
+        assert_eq!(used_gb(&pool, &ana).await, 500);
+
+        // A new version makes room for itself: the version it replaces goes
+        // once it's in.
+        db::remove(&pool, "four").await.unwrap();
+        sending(&pool, &ana, "two-v2", 300, mac, Some("two")).await;
+        give_up().await;
+        sending(&pool, &ana, "five", 50, mac, None).await;
+        assert_eq!(used_gb(&pool, &ana).await, 450);
+        assert_eq!(ready("two-v2").await, None, "450 - 300 + 300 GB fit in 500");
     }
 }

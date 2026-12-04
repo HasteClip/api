@@ -1,8 +1,8 @@
 //! Cloud clips: the queries (see `cloud.rs`, and `0005_cloud.sql` for the
 //! table).
 
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 
 /// How long a deleted clip stays in Recently deleted.
@@ -141,15 +141,17 @@ pub struct NewCloudClip<'a> {
     pub codec: Option<&'a str>,
     pub recorded_at: OffsetDateTime,
     pub replaces: Option<&'a str>,
+    /// The signed-in app sending it.
+    pub session_id: Option<i64>,
 }
 
 pub async fn add(db: &PgPool, c: &NewCloudClip<'_>) -> sqlx::Result<()> {
     sqlx::query(
         "insert into cloud_clips (id, account_id, wrapped_key, meta, video_key, video_size, web_key, web_size, \
          thumb_key, thumb_size, assets_key, assets_size, original_key, original_size, uploads, duration_ms, width, \
-         height, fps, recorded_at, replaces, web_width, web_height, codec) \
+         height, fps, recorded_at, replaces, web_width, web_height, codec, session_id) \
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, \
-         $23, $24)",
+         $23, $24, $25)",
     )
     .bind(c.id)
     .bind(c.account_id)
@@ -175,12 +177,13 @@ pub async fn add(db: &PgPool, c: &NewCloudClip<'_>) -> sqlx::Result<()> {
     .bind(c.web_width)
     .bind(c.web_height)
     .bind(c.codec)
+    .bind(c.session_id)
     .execute(db)
     .await
     .map(drop)
 }
 
-pub async fn get(db: &PgPool, id: &str) -> sqlx::Result<Option<CloudClip>> {
+pub async fn get<'e>(db: impl PgExecutor<'e>, id: &str) -> sqlx::Result<Option<CloudClip>> {
     sqlx::query_as(cloud_clips!("where id = $1")).bind(id).fetch_optional(db).await
 }
 
@@ -201,25 +204,61 @@ pub async fn uploaded_of_account(db: &PgPool, account_id: i64) -> sqlx::Result<V
 }
 
 /// Bytes an account has in its storage: every clip not in Recently deleted,
-/// uploaded or on its way. An original two versions share counts once.
-pub async fn used(db: &PgPool, account_id: i64) -> sqlx::Result<i64> {
+/// uploaded or on its way, but not an upload its app gave up (see
+/// [`give_up_uploads_of`]). An original two versions share counts once.
+pub async fn used<'e>(db: impl PgExecutor<'e>, account_id: i64) -> sqlx::Result<i64> {
     sqlx::query_scalar(
         "select ((select coalesce(sum(video_size + coalesce(assets_size, 0)), 0) from cloud_clips \
-             where account_id = $1 and deleted_at is null) \
+             where account_id = $1 and deleted_at is null and given_up_at is null) \
          + (select coalesce(sum(original_size), 0) from (select distinct on (original_key) original_size \
-             from cloud_clips where account_id = $1 and deleted_at is null and original_key is not null) o))::bigint",
+             from cloud_clips where account_id = $1 and deleted_at is null and given_up_at is null \
+             and original_key is not null) o))::bigint",
     )
     .bind(account_id)
     .fetch_one(db)
     .await
 }
 
-pub async fn mark_ready(db: &PgPool, id: &str) -> sqlx::Result<()> {
-    sqlx::query("update cloud_clips set state = 'ready', ready_at = now(), uploads = '{}' where id = $1")
-        .bind(id)
-        .execute(db)
-        .await
-        .map(drop)
+/// Give up the uploads app `session` started that are still on their way:
+/// it sends one clip at a time and never picks an upload up again, so when
+/// it starts another, those have stopped for good (it was closed, went
+/// offline, paused for a game). They stop counting against the storage now.
+/// Their files go a day after they started, as those of every upload that
+/// never finished do (see [`due`]), and they're never listed. How many
+/// there were.
+pub async fn give_up_uploads_of(db: &PgPool, session_id: i64) -> sqlx::Result<u64> {
+    sqlx::query(
+        "update cloud_clips set given_up_at = now(), session_id = null where session_id = $1 and state = 'uploading'",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected())
+}
+
+/// Clip `id`, on its way up, held until `tx` ends (so it isn't given up
+/// meanwhile): whether its app gave it up already. `None` when it isn't on
+/// its way up (it's all up already, or gone).
+pub async fn hold_upload(tx: &mut PgConnection, id: &str) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar(
+        "select given_up_at is not null from cloud_clips where id = $1 and state = 'uploading' for update",
+    )
+    .bind(id)
+    .fetch_optional(tx)
+    .await
+}
+
+/// All up: it counts, given up or not. Which app sent it isn't kept past
+/// here.
+pub async fn mark_ready<'e>(db: impl PgExecutor<'e>, id: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "update cloud_clips set state = 'ready', ready_at = now(), uploads = '{}', session_id = null, \
+         given_up_at = null where id = $1",
+    )
+    .bind(id)
+    .execute(db)
+    .await
+    .map(drop)
 }
 
 /// New details (sealed) for clip `id`, if they were made from version
@@ -354,8 +393,9 @@ pub async fn remove(db: &PgPool, id: &str) -> sqlx::Result<()> {
 }
 
 /// Clips due to go for good: out of Recently deleted's 30 days, uploads
-/// that never finished in a day, and those of accounts whose plan ended over
-/// 90 days ago (or that have none at all now, for as long).
+/// that never finished in a day (given up or not), and those of accounts
+/// whose plan ended over 90 days ago (or that have none at all now, for as
+/// long).
 pub async fn due(db: &PgPool) -> sqlx::Result<Vec<CloudClip>> {
     sqlx::query_as(cloud_clips!(
         "where deleted_at < now() - make_interval(days => $1) \
@@ -520,6 +560,7 @@ mod tests {
             codec: Some("h264"),
             recorded_at: OffsetDateTime::now_utc(),
             replaces: None,
+            session_id: None,
         }
     }
 
